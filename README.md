@@ -16,6 +16,19 @@ Session DAW is a desktop digital audio workstation for film composers and orches
 - [Technical architecture](docs/architecture.md) records proposed data models, timing rules, and decisions to validate on both platforms.
 - [Implementation milestones](docs/milestones.md) sequences the work and defines how to verify each release gate.
 
+## Build and test
+
+The Milestone 0 executable is a C++20 smoke target. It prints the project version and builds without third-party C++ libraries.
+
+Use CMake 3.25 or newer and run the workflow for your platform from the repository root. [CMake workflow presets](https://cmake.org/cmake/help/v3.25/manual/cmake-presets.7.html#workflow-preset)
+
+| Platform | Toolchain | Command |
+| --- | --- | --- |
+| macOS | Xcode with its macOS SDK selected | `cmake --workflow --preset macos` |
+| Windows x64 | Visual Studio 2022 or Build Tools with the Desktop development with C++ workload and a Windows SDK | `cmake --workflow --preset windows` |
+
+Each workflow configures a project under `build/`, compiles the Debug executable, and runs the CTest smoke test. The GitHub Actions workflow uses the same presets.
+
 ## Status
 
-Project definition and implementation planning are in place. Application development starts with the cross-platform feasibility milestone.
+Milestone 0 has started with the native build and test setup. Audio and MIDI I/O, plug-in hosting, video, and engraving are the remaining feasibility work.
