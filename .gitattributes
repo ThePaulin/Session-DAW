@@ -1,0 +1,2 @@
+packaging/*.sh text eol=lf
+packaging/ffmpeg-release.txt text eol=lf

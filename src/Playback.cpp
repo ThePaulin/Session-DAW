@@ -284,11 +284,13 @@ void Playback::prepare(const Session& session, const TimeMap& timing, const Voic
     delete pending.exchange(plan.release());
 }
 
-void Playback::setTransport(double position, bool newPlaying)
+void Playback::setTransport(double position, bool newPlaying, TimeLoop newLoop)
 {
     change.fetch_add(1);
     requestedSeconds.store(position);
     requestedPlaying.store(newPlaying);
+    requestedLoopIn.store(newLoop.in);
+    requestedLoopOut.store(newLoop.out);
     change.fetch_add(1);
 }
 
@@ -307,10 +309,12 @@ void Playback::render(float* const* output, int channels, int frames, double rat
     if (sequence != appliedChange && sequence % 2 == 0) {
         const auto position = requestedSeconds.load();
         const auto shouldPlay = requestedPlaying.load();
+        const TimeLoop bounds{requestedLoopIn.load(), requestedLoopOut.load()};
         if (change.load() == sequence) {
             seconds = position;
             cursor = std::llround(seconds * rate);
             playing = shouldPlay;
+            loop = bounds;
             appliedChange = sequence;
             locate = true;
         }
@@ -345,14 +349,23 @@ void Playback::render(float* const* output, int channels, int frames, double rat
 
     if (active == nullptr || active->setup.rate != rate) {
         if (playing) {
-            seconds += frames / rate;
+            seconds = loop.wrap(seconds + frames / rate);
             cursor = std::llround(seconds * rate);
         }
         return;
     }
 
+    const auto loopIn = std::llround(loop.in * rate);
+    const auto loopOut = std::llround(loop.out * rate);
     for (int offset = 0; offset < frames;) {
-        const auto count = std::min(active->setup.block, frames - offset);
+        int count = std::min(active->setup.block, frames - offset);
+        if (playing && loopOut > loopIn) {
+            if (cursor >= loopOut) {
+                cursor = loopIn + (cursor - loopOut) % (loopOut - loopIn);
+                locate = true;
+            }
+            count = static_cast<int>(std::min<std::int64_t>(count, loopOut - cursor));
+        }
         std::array<float*, 64> outputs{};
         const auto usedChannels = std::min(channels, static_cast<int>(outputs.size()));
         for (int channel = 0; channel < usedChannels; ++channel)

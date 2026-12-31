@@ -43,12 +43,12 @@ def fixture_frames():
         yield row * HEIGHT
 
 
-def fixture(executable, path, numerator, denominator, start_timecode):
+def fixture(executable, path, numerator, denominator, start_timecode, gop=12):
     ffmpeg(
         executable, "-y", "-f", "rawvideo", "-pixel_format", "gray",
         "-video_size", f"{WIDTH}x{HEIGHT}", "-framerate", f"{numerator}/{denominator}",
         "-i", "pipe:0", "-vf", f"scale={PICTURE_WIDTH}:{PICTURE_HEIGHT}:flags=neighbor",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "12",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", str(gop),
         "-bf", "2", "-sc_threshold", "0", "-video_track_timescale", str(numerator),
         "-timecode", start_timecode, str(path), frames=b"".join(fixture_frames()),
     )

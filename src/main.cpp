@@ -6,6 +6,8 @@
 #if SESSION_DAW_TESTS
 int runMilestoneTests(const juce::File& artifacts, bool liveAudio);
 int runMilestone2Tests(const juce::File& fixture, const juce::File& artifacts, bool benchmark);
+int runMilestone3Tests(const juce::File& clips, const juce::File& instrument, const juce::File& artifacts,
+                       bool requireSeekBudget);
 #endif
 
 namespace {
@@ -23,10 +25,42 @@ public:
             quit();
             return;
         }
+        if (!args.isEmpty() && args[0] == "--check-picture") {
+            if (args.size() != 2) {
+                std::cerr << "Usage: Session DAW --check-picture <picture.mov or picture.mp4>\n";
+                setApplicationReturnValue(2);
+            } else {
+                const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
+                daw::PictureSource source;
+                const auto result = daw::probePicture(file, source);
+                if (result.failed()) {
+                    std::cerr << result.getErrorMessage() << '\n';
+                    setApplicationReturnValue(1);
+                } else {
+                    const auto& picture = source.picture;
+                    std::cout << "FFmpeg: " << daw::ffmpegExecutable().toStdString() << '\n'
+                              << picture.frames << " frames at " << picture.rate.numerator << '/'
+                              << picture.rate.denominator << " fps, start timecode " << picture.startTimecode << '\n';
+                }
+            }
+            quit();
+            return;
+        }
 #if SESSION_DAW_TESTS
         const auto artifactsIndex = args.indexOf("--artifacts");
         const auto artifacts = artifactsIndex >= 0 && artifactsIndex + 1 < args.size()
             ? juce::File::getCurrentWorkingDirectory().getChildFile(args[artifactsIndex + 1]) : juce::File{};
+        if (args.contains("--verify-milestone-3")) {
+            const auto readPath = [&](const char* option) {
+                const auto i = args.indexOf(option);
+                return i >= 0 && i + 1 < args.size()
+                    ? juce::File::getCurrentWorkingDirectory().getChildFile(args[i + 1]) : juce::File{};
+            };
+            setApplicationReturnValue(runMilestone3Tests(readPath("--clips"), readPath("--instrument"), artifacts,
+                                                         args.contains("--require-seek-budget")));
+            quit();
+            return;
+        }
         if (const auto test = args.indexOf("--verify-milestone-2"); test >= 0 && test + 1 < args.size()) {
             const auto fixture = juce::File::getCurrentWorkingDirectory().getChildFile(args[test + 1]);
             setApplicationReturnValue(runMilestone2Tests(fixture, artifacts, args.contains("--benchmark")));

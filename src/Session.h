@@ -1,5 +1,7 @@
 #pragma once
 
+#include "PictureTime.h"
+
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -18,7 +20,7 @@ inline constexpr Tick endOfTimeline = 100000 * quarter;
 
 enum class TrackKind { pitched, unpitched, staffOnly };
 enum class Lane { tempo, meter, key, marker };
-enum class SelectionKind { none, track, region, conductor };
+enum class SelectionKind { none, track, region, conductor, picture };
 enum class ResourceKind { plugin, library, media };
 
 // The values are stored in project files. Append new entries before count.
@@ -113,6 +115,7 @@ struct Event {
     double bpm{120};
     int numerator{4}, denominator{4};
     std::string text;
+    std::optional<Frame> frame;
     bool operator==(const Event&) const = default;
 };
 
@@ -138,6 +141,8 @@ struct Session {
     Selection selection;
     std::vector<Id> noteSelection;
     Tick playhead{};
+    std::optional<Picture> picture;
+    std::optional<double> playheadSeconds;
 
     Id allocateId() { return nextId++; }
     const Track* track(Id id) const;
@@ -208,6 +213,9 @@ private:
     std::vector<Meter> meters;
 };
 
+double eventSeconds(const Event&, const Session&, const TimeMap&);
+Tick eventTick(const Event&, const Session&, const TimeMap&);
+
 struct ClockReading {
     double audioSeconds{}, wallSeconds{};
     bool audioActive{};
@@ -220,11 +228,13 @@ public:
     void pause(ClockReading now);
     void seek(double seconds, ClockReading now);
     bool isPlaying() const { return playing; }
+    void setLoop(TimeLoop value) { loop = value; }
 
 private:
     ClockReading previous;
     double position{};
     bool playing{};
+    TimeLoop loop;
 };
 
 } // namespace daw

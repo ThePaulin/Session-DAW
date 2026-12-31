@@ -48,6 +48,8 @@ Depends on the Milestone 1 transport and conductor model.
 
 **Exit gate** — Import picture with a nonzero starting timecode and pin markers to specific frames. Confirm that tempo edits move beat-locked markers relative to picture and preserve frame-locked markers. Fit a multi-hit cue whose allowed solution includes a meter edit and verify frame errors against playback. Test an infeasible set, undo the proposal, and repeat seek, loop, and frame-step tests at supported fractional and integer frame rates.
 
+See the [Milestone 3 verification record](milestone-3-verification.md) for the picture and calculator walkthrough and acceptance coverage.
+
 ## 4. MIDI devices, groups, and orchestral input
 
 Depends on Milestone 2. Can proceed alongside Milestone 3.

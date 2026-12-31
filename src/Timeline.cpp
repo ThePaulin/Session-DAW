@@ -66,6 +66,7 @@ constexpr int headerWidth = 212;
 constexpr int rulerHeight = 31;
 constexpr int laneHeight = 32;
 constexpr int rosterTop = rulerHeight + 4 * laneHeight;
+constexpr int pictureLaneHeight = 37;
 constexpr int scrollbar = 13;
 constexpr int sectionHeight = 25;
 constexpr int trackHeight = 34;
@@ -118,6 +119,7 @@ void Timeline::setView(View newView)
     vertical.setVisible(view == View::arrange);
     notes.setVisible(view == View::edit);
     notes.refresh();
+    resized();
     repaint();
 }
 
@@ -166,14 +168,15 @@ Rectangle<int> Timeline::gridBounds() const
 }
 
 int Timeline::editorLeft() const { return headerWidth; }
+int Timeline::trackTop() const { return rosterTop + (view == View::arrange ? pictureLaneHeight : 0); }
 
 void Timeline::drawEditorGrid(Graphics& g, Rectangle<int> bounds) const { paintGrid(g, bounds, false); }
 
 void Timeline::resized()
 {
     horizontal.setBounds(headerWidth, getHeight() - scrollbar, gridBounds().getWidth(), scrollbar);
-    vertical.setBounds(getWidth() - scrollbar, rosterTop, scrollbar,
-                       std::max(0, getHeight() - rosterTop - scrollbar));
+    vertical.setBounds(getWidth() - scrollbar, trackTop(), scrollbar,
+                       std::max(0, getHeight() - trackTop() - scrollbar));
     notes.setBounds(0, rosterTop, gridBounds().getRight(), std::max(0, gridBounds().getBottom() - rosterTop));
     updateScrollbars();
 }
@@ -183,14 +186,16 @@ void Timeline::updateScrollbars()
     Tick last = playhead;
     for (const auto& region : session.regions)
         last = std::max(last, region.start + region.length);
-    if (!session.events.empty())
-        last = std::max(last, session.events.back().tick);
+    for (const auto& event : session.events)
+        last = std::max(last, eventTick(event, session, timing));
+    if (session.picture)
+        last = std::max(last, timing.tickAt(session.picture->secondsAt(session.picture->frames)));
     const auto page = std::max(1.0, gridBounds().getWidth() / pixelsPerQuarter);
     const auto extent = std::max({64.0, static_cast<double>(last) / quarter + page + 16.0,
                                   horizontal.getCurrentRangeStart() + page});
     horizontal.setRangeLimits(0, extent, dontSendNotification);
     horizontal.setCurrentRange(horizontal.getCurrentRangeStart(), page, dontSendNotification);
-    const auto visible = std::max(1, getHeight() - rosterTop - scrollbar);
+    const auto visible = std::max(1, getHeight() - trackTop() - scrollbar);
     vertical.setRangeLimits(0, std::max(visible, contentHeight), dontSendNotification);
     vertical.setCurrentRange(vertical.getCurrentRangeStart(), visible, dontSendNotification);
 }
@@ -214,16 +219,21 @@ Tick Timeline::toTick(int x, bool snap) const
 Rectangle<int> Timeline::eventBounds(const Event& event) const
 {
     const auto label = ui::eventLabel(event);
+    const auto tick = eventTick(event, session, timing);
     const int width = std::clamp(16 + 7 * label.length(), 42, 190);
     int available = width;
     // Leave each later event selectable even when its label is close to an earlier one.
-    const auto next = std::find_if(session.events.begin(), session.events.end(), [&](const Event& item) {
-        return item.lane == event.lane && item.tick > event.tick;
-    });
-    if (next != session.events.end())
-        available = std::max(4, std::min(width, toX(next->tick) - toX(event.tick) - 2));
+    auto next = endOfTimeline;
+    for (const auto& item : session.events)
+        if (item.lane == event.lane) {
+            const auto at = eventTick(item, session, timing);
+            if (at > tick)
+                next = std::min(next, at);
+        }
+    if (next < endOfTimeline)
+        available = std::max(4, std::min(width, toX(next) - toX(tick) - 2));
     const auto lane = laneBounds(event.lane);
-    return {toX(event.tick) + 1, lane.getY() + 5, available, laneHeight - 10};
+    return {toX(tick) + 1, lane.getY() + 5, available, laneHeight - 10};
 }
 
 Rectangle<int> Timeline::regionBounds(const Region& region, int y) const
@@ -234,9 +244,9 @@ Rectangle<int> Timeline::regionBounds(const Region& region, int y) const
 
 const Timeline::Row* Timeline::rowAt(int y) const
 {
-    if (y < rosterTop || y >= getHeight() - scrollbar || view != View::arrange)
+    if (y < trackTop() || y >= getHeight() - scrollbar || view != View::arrange)
         return nullptr;
-    const auto relative = y - rosterTop + roundToInt(vertical.getCurrentRangeStart());
+    const auto relative = y - trackTop() + roundToInt(vertical.getCurrentRangeStart());
     for (const auto& row : rows)
         if (relative >= row.top && relative < row.top + row.height)
             return &row;
@@ -248,7 +258,7 @@ const Region* Timeline::regionAt(Point<int> point) const
     const auto* row = rowAt(point.y);
     if (row == nullptr || row->track == 0 || point.x < headerWidth)
         return nullptr;
-    const int y = rosterTop + row->top - roundToInt(vertical.getCurrentRangeStart());
+    const int y = trackTop() + row->top - roundToInt(vertical.getCurrentRangeStart());
     // Very short and overlapping regions remain editable through the Regions menu.
     const auto selected = session.selection;
     if (selected.kind == SelectionKind::region)
@@ -358,7 +368,7 @@ void Timeline::paint(Graphics& g)
     } else if (view != View::arrange) {
         paintShell(g);
     } else {
-        const auto list = grid.withTop(rosterTop).withLeft(0);
+        const auto list = grid.withTop(trackTop()).withLeft(0);
         Graphics::ScopedSaveState state(g);
         g.reduceClipRegion(list);
         if (rows.empty()) {
@@ -367,7 +377,7 @@ void Timeline::paint(Graphics& g)
             g.drawText("Add an instrument to start arranging.", list.reduced(18).removeFromTop(30), Justification::centredLeft);
         }
         for (const auto& row : rows) {
-            const int y = rosterTop + row.top - roundToInt(vertical.getCurrentRangeStart());
+            const int y = trackTop() + row.top - roundToInt(vertical.getCurrentRangeStart());
             const Rectangle<int> bounds(0, y, grid.getRight(), row.height);
             if (!bounds.intersects(list))
                 continue;
@@ -389,8 +399,8 @@ void Timeline::paint(Graphics& g)
             g.setColour(ui::line.withAlpha(0.7f));
             g.drawHorizontalLine(bounds.getBottom() - 1, 0.0f, static_cast<float>(bounds.getRight()));
         }
-        paintGrid(g, grid.withTop(rosterTop), false);
-        g.reduceClipRegion(grid.withTop(rosterTop));
+        paintGrid(g, grid.withTop(trackTop()), false);
+        g.reduceClipRegion(grid.withTop(trackTop()));
         auto paintRegion = [&](const Region& region, int y, Colour colour, bool selected) {
             auto bounds = regionBounds(region, y).toFloat();
             g.setColour(colour.withAlpha(selected ? 0.38f : 0.22f));
@@ -404,8 +414,8 @@ void Timeline::paint(Graphics& g)
             }
         };
         for (const auto& row : rows) {
-            const int y = rosterTop + row.top - roundToInt(vertical.getCurrentRangeStart());
-            if (row.track == 0 || y + row.height <= rosterTop || y >= grid.getBottom())
+            const int y = trackTop() + row.top - roundToInt(vertical.getCurrentRangeStart());
+            if (row.track == 0 || y + row.height <= trackTop() || y >= grid.getBottom())
                 continue;
             const auto shade = sectionColour(row.section);
             const Region* chosen = nullptr;
@@ -423,6 +433,39 @@ void Timeline::paint(Graphics& g)
                 paintRegion(drag->preview, y, shade, true);
         }
     }
+    if (view == View::arrange) {
+        const auto row = grid.withLeft(0).withTop(rosterTop).withBottom(trackTop());
+        g.setColour(session.selection.kind == SelectionKind::picture ? ui::raised : ui::panel);
+        g.fillRect(row);
+        g.setColour(ui::ink);
+        g.setFont(ui::font(12, true));
+        g.drawText("Video", 15, rosterTop, headerWidth - 20, pictureLaneHeight, Justification::centredLeft);
+        paintGrid(g, row.withLeft(headerWidth), false);
+        g.setColour(ui::line);
+        g.drawHorizontalLine(row.getBottom() - 1, 0.0f, static_cast<float>(row.getRight()));
+        if (const auto& picture = session.picture) {
+            const auto start = toX(timing.tickAt(picture->secondsAt(0)));
+            const auto end = toX(timing.tickAt(picture->secondsAt(picture->frames)));
+            auto clip = Rectangle<int>(start + 1, rosterTop + 5, std::max(2, end - start - 1), pictureLaneHeight - 10);
+            clip = clip.getIntersection(row.withLeft(headerWidth));
+            g.setColour(ui::accent.withAlpha(0.17f));
+            g.fillRoundedRectangle(clip.toFloat(), 4.0f);
+            if (picture->loop) {
+                const auto in = toX(timing.tickAt(picture->secondsAt(picture->loop->in)));
+                const auto out = toX(timing.tickAt(picture->secondsAt(picture->loop->out)));
+                const auto range = Rectangle<int>(in, row.getBottom() - 5, std::max(1, out - in), 3);
+                g.setColour(ui::accent.withAlpha(picture->loop->enabled ? 1.0f : 0.35f));
+                g.fillRect(range.getIntersection(row.withLeft(headerWidth)));
+            }
+            g.setColour(ui::accent);
+            g.drawFittedText(asText(picture->path).fromLastOccurrenceOf("/", false, false)
+                                 .fromLastOccurrenceOf("\\", false, false),
+                             clip.reduced(8, 0), Justification::centredLeft, 1);
+        } else {
+            g.setColour(ui::muted);
+            g.drawText("Double-click to import picture", row.withLeft(headerWidth).reduced(10, 0), Justification::centredLeft);
+        }
+    }
     paintGrid(g, grid.withHeight(rulerHeight), true);
     paintGrid(g, grid.withTop(rulerHeight).withBottom(rosterTop), false);
     g.setColour(ui::line);
@@ -433,7 +476,7 @@ void Timeline::paint(Graphics& g)
         const auto bounds = eventBounds(event);
         if (!bounds.intersects(grid))
             return;
-        const auto colour = ui::laneColour(event.lane);
+        const auto colour = event.frame ? ui::accent : ui::laneColour(event.lane);
         const bool selected = session.selection == Selection{SelectionKind::conductor, event.id};
         g.setColour(colour.withAlpha(selected ? 0.34f : 0.16f));
         g.fillRoundedRectangle(bounds.toFloat(), 4.0f);
@@ -469,7 +512,11 @@ void Timeline::mouseDown(const MouseEvent& e)
     if (e.y < rulerHeight) {
         if (e.x >= headerWidth) {
             scrubbing = true;
-            seek(toTick(e.x, !e.mods.isAltDown()));
+            pictureScrub = session.picture.has_value() && scrubPicture;
+            if (pictureScrub)
+                scrubPicture(toTick(e.x, false));
+            else
+                seek(toTick(e.x, !e.mods.isAltDown()));
         }
         return;
     }
@@ -480,8 +527,8 @@ void Timeline::mouseDown(const MouseEvent& e)
         for (auto event = session.events.rbegin(); event != session.events.rend(); ++event) {
             if (event->lane == lane && eventBounds(*event).contains(e.getPosition())) {
                 select({SelectionKind::conductor, event->id});
-                if (e.getNumberOfClicks() > 1)
-                    seek(event->tick);
+                if (e.getNumberOfClicks() > 1 && seekEvent)
+                    seekEvent(*event);
                 return;
             }
         }
@@ -489,6 +536,16 @@ void Timeline::mouseDown(const MouseEvent& e)
             createEvent(lane, toTick(e.x, true));
         else
             seek(toTick(e.x, !e.mods.isAltDown()));
+        return;
+    }
+    if (view == View::arrange && e.y < trackTop()) {
+        select({SelectionKind::picture, 0});
+        if (!session.picture && e.getNumberOfClicks() > 1 && importPicture)
+            importPicture();
+        if (session.picture && e.x >= headerWidth && scrubPicture) {
+            scrubbing = pictureScrub = true;
+            scrubPicture(toTick(e.x, false));
+        }
         return;
     }
     const auto* row = rowAt(e.y);
@@ -500,7 +557,7 @@ void Timeline::mouseDown(const MouseEvent& e)
             return;
         }
         const auto original = *item;
-        const auto bounds = regionBounds(original, rosterTop + row->top - roundToInt(vertical.getCurrentRangeStart()));
+        const auto bounds = regionBounds(original, trackTop() + row->top - roundToInt(vertical.getCurrentRangeStart()));
         auto mode = DragMode::move;
         if (bounds.getWidth() >= 16) {
             if (e.x < bounds.getX() + 6) mode = DragMode::left;
@@ -522,7 +579,11 @@ void Timeline::mouseDown(const MouseEvent& e)
 void Timeline::mouseDrag(const MouseEvent& e)
 {
     if (scrubbing) {
-        seek(toTick(std::clamp(e.x, headerWidth, gridBounds().getRight()), !e.mods.isAltDown()));
+        const auto x = std::clamp(e.x, headerWidth, gridBounds().getRight());
+        if (pictureScrub)
+            scrubPicture(toTick(x, false));
+        else
+            seek(toTick(x, !e.mods.isAltDown()));
         return;
     }
     if (!drag)

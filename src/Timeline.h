@@ -34,6 +34,9 @@ public:
 
     std::function<void(Selection)> select;
     std::function<void(Tick)> seek;
+    std::function<void(Tick)> scrubPicture;
+    std::function<void()> importPicture;
+    std::function<void(const Event&)> seekEvent;
     std::function<void(Id, Tick)> createRegion;
     std::function<void(Region)> editRegion;
     std::function<void(Lane, Tick)> createEvent;
@@ -60,6 +63,7 @@ private:
     juce::Rectangle<int> eventBounds(const Event& event) const;
     juce::Rectangle<int> regionBounds(const Region& region, int y) const;
     juce::Rectangle<int> gridBounds() const;
+    int trackTop() const;
     int toX(Tick tick) const;
     Tick toTick(int x, bool snap) const;
     void paintGrid(juce::Graphics&, juce::Rectangle<int>, bool ruler) const;
@@ -74,7 +78,7 @@ private:
     View view{View::arrange};
     juce::ScrollBar horizontal{false}, vertical{true};
     std::optional<Drag> drag;
-    bool scrubbing{};
+    bool scrubbing{}, pictureScrub{};
 };
 
 } // namespace daw
