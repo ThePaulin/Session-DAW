@@ -29,6 +29,17 @@ Use CMake 3.25 or newer and run the workflow for your platform from the reposito
 
 Each workflow configures a project under `build/`, compiles the Debug executable, and runs the CTest smoke test. The GitHub Actions workflow uses the same presets.
 
+### Build verification
+
+GitHub Actions built commit `018c656` and passed `session_daw.smoke` on both platforms on December 30, 2026.
+
+| Platform | Toolchain | Result |
+| --- | --- | --- |
+| macOS 15 arm64 | Xcode 16.4 | [1 of 1 tests passed](https://github.com/ThePaulin/Session-DAW/actions/runs/52863405884/job/163650396982) |
+| Windows Server 2022 x64 | Visual Studio 2022, MSVC 19.44 | [1 of 1 tests passed](https://github.com/ThePaulin/Session-DAW/actions/runs/52863405884/job/163650396536) |
+
+A clean local build on macOS 26.6.1 arm64 with Xcode 26.3 and CMake 3.31.6 also passed. The executable printed `Session DAW 0.1.0`.
+
 ## Status
 
-Milestone 0 has started with the native build and test setup. Audio and MIDI I/O, plug-in hosting, video, and engraving are the remaining feasibility work.
+The native build is verified on both platforms. The [Milestone 0 verification record](docs/milestone-0-verification.md) covers the prototypes, benchmarks, initial platform decisions, and the manual Kontakt check.

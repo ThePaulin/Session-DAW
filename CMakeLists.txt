@@ -16,3 +16,8 @@ include(CTest)
 if(BUILD_TESTING)
     add_test(NAME session_daw.smoke COMMAND session_daw)
 endif()
+
+option(SESSION_DAW_BUILD_VST3_PROTOTYPE "Build the Milestone 0 VST3 host and fixtures" OFF)
+if(SESSION_DAW_BUILD_VST3_PROTOTYPE)
+    add_subdirectory(prototypes/vst3)
+endif()

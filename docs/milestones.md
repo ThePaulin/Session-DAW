@@ -11,6 +11,8 @@ The milestones build from platform feasibility to an end-to-end film cue. Each e
 
 **Exit gate** — Both systems can build and run the prototypes. A Kontakt instance can recall a patch and play from MIDI, an effect can process the result, the picture prototype identifies the requested frame, and a chosen notation approach can produce a basic conductor score and part. Record the decisions, measured baselines, compatibility matrix, and open risks.
 
+See the [Milestone 0 verification record](milestone-0-verification.md) for results and the manual test procedure.
+
 ## 1. Session foundation and Arrange
 
 Depends on Milestone 0.

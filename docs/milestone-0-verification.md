@@ -1,0 +1,105 @@
+# Milestone 0 verification
+
+## Compatibility matrix
+
+| Check | macOS arm64 | Windows x64 |
+| --- | --- | --- |
+| Native Debug executable and CTest | Pass on macOS 15 in CI and macOS 26.6.1 locally | Pass on Windows Server 2022 with Visual Studio 2022 |
+| Release VST3 instrument and effect fixtures | Pass on Apple M1 with Xcode 26.3 | Prototype runner result pending |
+| Installed test app and packaged VST3 fixtures | Pass from the mounted arm64 disk image | Windows MSI validation pending |
+| 1080p H.264/MOV seek and timecode | 52 of 52 seeks matched | Prototype runner result pending |
+| Conductor score and B-flat clarinet part | Verovio SVG and LilyPond PDF generated | Prototype runner result pending |
+| Licensed Kontakt recall, playback, and effect routing | Manual test pending | Manual test pending |
+
+The native build results are for `018c656`. [GitHub Actions run](https://github.com/ThePaulin/Session-DAW/actions/runs/52863405884)
+
+## Initial platform decisions
+
+| Area | Prototype decision |
+| --- | --- |
+| OS and CPU | Target macOS 15+ on Apple silicon and Windows 11 on x64 for the initial desktop build. Windows Server 2022 CI verifies the MSVC build. Windows 11 hardware acceptance is pending. |
+| Plug-ins | Implement VST3 first using JUCE 8.0.12. Keep states per instance. Use the instrument and gain fixtures as dependency-free inputs to automated tests. The licensed check uses a locally authorized Kontakt VST3 installation. |
+| Audio and MIDI | Use Core Audio and CoreMIDI on macOS. Start with shared-mode WASAPI and legacy Windows MIDI on Windows. Verify devices and buffer sizes on desktop hardware. ASIO and Windows MIDI Services are follow-up evaluations. |
+| Picture | Start with constant-frame-rate H.264 in MOV or MP4. Use an integer frame index, rational rate, source timecode, and independent session placement. Use a PTS-based seek and decode from an earlier keyframe. The CLI prototype validates H.264 in MOV. Test MP4 import, variable frame rate handling, and long-GOP media as transport work begins. |
+| Notation | Adopt Verovio for the interactive engraving prototype. Keep the shared cue model authoritative and use MusicXML for interchange. LilyPond converted the same two MusicXML files and produced one-page PDFs. Its CLI remains a useful print comparison. |
+| Fault isolation | Run discovery and validation in a worker process with a host-enforced timeout. Use in-process processing for the initial audio path. Measure worker IPC and added latency before deciding on audio-process isolation. |
+
+Use the MIT terms for JUCE’s bundled VST3 SDK. Choose the JUCE license appropriate for the eventual distribution model and check Verovio’s LGPL terms for the integration selected. Review the exact multimedia build and H.264 distribution terms before shipping. The FFmpeg distribution with `libx264` is used locally by the fixture generator. [VST3 license](https://steinbergmedia.github.io/vst3_dev_portal/pages/VST%2B3%2BLicensing/VST3%2BLicense.html) · [JUCE terms](https://juce.com/legal/juce-8-licence/) · [Verovio license](https://github.com/rism-digital/verovio#license) · [FFmpeg licensing](https://www.ffmpeg.org/legal.html)
+
+## Repeatable baselines and budgets
+
+Release measurements below were taken on a MacBook Air with an Apple M1, 16 GiB RAM, and macOS 26.6.1. The audio benchmark routes one note through a VST3 instrument and effect per active stereo chain, mixes the chains, and processes 375 offline blocks at 48 kHz with 256 samples per block. Peak memory is the process high-water mark. Startup measures instance creation and preparation after discovery.
+
+| Fixture | Active chains | Setup | Peak RSS | Block p95 | Longest block | Blocks over 5.33 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Single route | 1 | 3.5 ms | 22 MiB | 0.003 ms | 0.022 ms | 0 |
+| Cue-sized route count | 16 | 44.8 ms | 119 MiB | 0.041 ms | 0.086 ms | 0 |
+| Large routing graph | 48 | 127.0 ms | 326 MiB | 0.124 ms | 0.260 ms | 0 |
+
+The picture test used 120-frame, 1920×1080 H.264 clips with B-frames, nonzero source timecode, and a frame ID in the pixels. The 29.97 drop-frame clip verified that `01:01:00;02` resolves to frame 60 after a start at `01:00:58;00`. Timings include FFmpeg process startup and decoding.
+
+| Frame rate | Frame checks | Worst frame error | Seek p95 |
+| --- | ---: | ---: | ---: |
+| 24 | 13 | 0 frames | 39.2 ms |
+| 25 | 13 | 0 frames | 30.4 ms |
+| 24000/1001 | 13 | 0 frames | 37.1 ms |
+| 30000/1001 drop-frame | 13 | 0 frames | 39.1 ms |
+
+The score fixture has a rehearsal mark, timecode, articulations, two staves in concert pitch, and a written clarinet part. Verovio produced one SVG page per document and verified the timecode, staff count, and written D4 that sounds as concert C4. Initial render measurements were 39 ms for the conductor score and 10 ms for the part. LilyPond 2.26.0 produced both one-page PDFs from the same MusicXML.
+
+| Metric | Initial prototype budget |
+| --- | --- |
+| Responsiveness | Up to 500 ms to prepare 48 fixture chains and up to 100 ms to render either score document |
+| Memory | Up to 512 MiB peak process memory for 48 fixture chains |
+| Audio | Offline block p95 below 2.67 ms and zero blocks above the 5.33 ms deadline for each fixture profile |
+| Picture | Zero decoded-frame error and p95 seek latency at or below 100 ms across the 1080p fixture rates |
+
+Repeat these profiles on Windows and measure callback underruns, input-to-output latency, disk streaming, sample preload, and seek timing on both desktop machines. Use the blank orchestra, a typical cue with picture, and a larger template with dormant articulations when session files become available. Set release budgets using those sessions and the authorized Kontakt library.
+
+## Reproduce the checks
+
+Configure the opt-in prototype with the same platform generator used by the native smoke build. JUCE is fetched from a pinned source archive.
+
+```sh
+# macOS arm64
+cmake -S . -B build/prototype -G Xcode -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DSESSION_DAW_BUILD_VST3_PROTOTYPE=ON
+```
+
+```powershell
+# Windows x64
+cmake -S . -B build/prototype -G "Visual Studio 17 2022" -A x64 -DSESSION_DAW_BUILD_VST3_PROTOTYPE=ON
+```
+
+```sh
+cmake --build build/prototype --config Release
+ctest --test-dir build/prototype -C Release --no-tests=error -V
+cpack --config build/prototype/CPackConfig.cmake -C Release -B build/packages
+```
+
+CPack creates a macOS disk image or an MSI with WiX Toolset 3 on Windows. The package contains the feasibility app and two private fixture VST3 bundles. The Windows workflow installs the MSI, runs the installed app’s fixture test, then uninstalls it and checks that the executable was removed. The installer branch attaches verified packages to a draft GitHub release that repository maintainers can download while signed in. Development packages use ad hoc signing on macOS and are unsigned on Windows.
+
+For picture and notation, use Python 3.9+, a local FFmpeg with `libx264`, and Node.js with Verovio. Pass the full FFmpeg path with `--ffmpeg` when it is outside `PATH`.
+
+```sh
+python3 prototypes/picture_seek.py build/evidence/picture
+npm --prefix build/notation-deps install --no-audit --no-fund --ignore-scripts --no-package-lock verovio@5.7.0
+python3 prototypes/notation_fixture.py build/evidence/notation
+node prototypes/notation_render.cjs build/evidence/notation build/notation-deps
+```
+
+For the print comparison, use LilyPond 2.26.0. Convert `clarinet.musicxml` with the same commands to produce the transposed part PDF.
+
+```sh
+musicxml2ly --output=build/evidence/notation/conductor.ly build/evidence/notation/conductor.musicxml
+lilypond --output=build/evidence/notation build/evidence/notation/conductor.ly
+```
+
+## Manual Kontakt acceptance
+
+1. Install **Session DAW Feasibility** and open it. Choose **Browse Kontakt** and select the installed VST3 bundle. Common locations are `/Library/Audio/Plug-Ins/VST3` on macOS and `C:\Program Files\Common Files\VST3` on Windows. Use an authorized library with the same patch on both platforms.
+2. Choose **Load Patch**. Load the patch in Kontakt, wait for its samples to load, and close its editor. The app saves the state locally.
+3. Choose **Recall Patch**. Confirm that the fresh Kontakt instance displays the same patch. Wait for its samples to load, then close the editor.
+4. Choose **Run MIDI Test**. The app triggers MIDI note 60 and reports peaks before and after the gain plug-in. A pass requires activity from Kontakt and an effect output equal to 25% of its input within the fixture tolerance. **Play Result** plays the processed signal on the default device.
+5. Repeat on the other OS. Record the OS and CPU, Kontakt version, library and patch names, patch recall result, and the displayed test result.
+
+The exit gate remains open until both environments pass the prototype checks and the licensed patch recall test. Longer picture imports, physical audio/MIDI hardware behavior, signing and notarization, and distribution licensing remain open risks.
