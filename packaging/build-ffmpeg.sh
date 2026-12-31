@@ -8,6 +8,7 @@ fi
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 read -r version expected_hash < "$script_dir/ffmpeg-release.txt"
+expected_hash="${expected_hash%$'\r'}"
 archive="ffmpeg-$version.tar.xz"
 source_url="https://ffmpeg.org/releases/$archive"
 output_dir="$(mkdir -p -- "$1" && cd -- "$1" && pwd)"
@@ -21,12 +22,13 @@ else
         --output "$work_dir/$archive" "$source_url"
 fi
 if command -v sha256sum >/dev/null; then
-    actual_hash="$(sha256sum "$work_dir/$archive")"
+    checksum="$(sha256sum --binary < "$work_dir/$archive")"
 else
-    actual_hash="$(shasum -a 256 "$work_dir/$archive")"
+    checksum="$(shasum --binary -a 256 < "$work_dir/$archive")"
 fi
-if [[ "${actual_hash%% *}" != "$expected_hash" ]]; then
-    echo "FFmpeg source archive failed SHA-256 verification." >&2
+actual_hash="${checksum%% *}"
+if [[ "$actual_hash" != "$expected_hash" ]]; then
+    echo "FFmpeg source archive failed SHA-256 verification. Expected $expected_hash, received $actual_hash." >&2
     exit 1
 fi
 tar -xf "$work_dir/$archive" -C "$work_dir"

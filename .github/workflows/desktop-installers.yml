@@ -9,6 +9,7 @@ on:
         default: false
   pull_request:
     paths:
+      - '.gitattributes'
       - '.github/workflows/desktop-installers.yml'
       - 'cmake/PackageDesktop.cmake'
       - 'CMakeLists.txt'
@@ -19,6 +20,7 @@ on:
   push:
     branches: [main, codex/bundle-ffmpeg]
     paths:
+      - '.gitattributes'
       - '.github/workflows/desktop-installers.yml'
       - 'cmake/PackageDesktop.cmake'
       - 'CMakeLists.txt'
