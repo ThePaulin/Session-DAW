@@ -11,6 +11,13 @@ using Frame = std::int64_t;
 using Bytes = std::array<std::uint8_t, 3>;
 constexpr int noteOff = 0x80, noteOn = 0x90, control = 0xb0;
 constexpr std::size_t checkpointInterval = 128;
+constexpr std::array pedalNumbers{64, 66, 69};
+
+int pedalIndex(int number)
+{
+    const auto found = std::ranges::find(pedalNumbers, number);
+    return found == pedalNumbers.end() ? -1 : static_cast<int>(found - pedalNumbers.begin());
+}
 
 struct Message {
     Frame frame{};
@@ -27,6 +34,7 @@ struct ChaseState {
         controls[11] = expression;
         controls[64] = 0;
         controls[66] = 0;
+        controls[69] = 0;
     }
 
     void apply(Bytes bytes, const std::array<int, 128>& defaults)
@@ -139,8 +147,12 @@ struct LaneRender {
     std::shared_ptr<const Score> score;
     juce::MidiBuffer midi;
     std::size_t next{};
-    bool running{}, rebuild{true}, retryFlush{};
+    int monitorTail{};
+    bool running{}, rebuild{true}, retryFlush{}, liveInitialized{};
     ChaseState sent{127, 0};
+    ChaseState live{127, 0};
+    std::array<int, 128> liveCount{}, sequenced{};
+    std::array<int, 3> sequencedPedals{};
 
     void send(int status, int keyNumber, int value, int offset = 0)
     {
@@ -153,12 +165,101 @@ struct LaneRender {
     {
         send(control, 64, 0);
         send(control, 66, 0);
+        send(control, 69, 0);
         for (int pitch = 0; pitch < 128; ++pitch)
             if (sent.held[pitch] != 0 || sent.sustained[pitch] != 0)
                 send(noteOff, pitch, 0);
         send(control, 123, 0);
         send(control, 120, 0);
         running = false;
+    }
+
+    bool hasLiveNotes() const
+    {
+        return std::ranges::any_of(live.held, [](int v) { return v != 0; })
+            || std::ranges::any_of(live.sustained, [](int v) { return v != 0; })
+            || live.controls[64] >= 64 || live.controls[66] >= 64 || live.controls[69] >= 64;
+    }
+
+    int combinedPedal(int keyNumber, int value, bool liveChange) const
+    {
+        const auto index = pedalIndex(keyNumber);
+        if (index < 0)
+            return value;
+        const auto other = liveChange ? sequencedPedals[index] : live.controls[keyNumber];
+        return other >= 64 ? std::max(value, other) : value;
+    }
+
+    void restoreLive(bool transportPlaying)
+    {
+        if (transportPlaying && !hasLiveNotes())
+            return;
+        for (int cc = 0; cc < 120; ++cc)
+            if (live.controls[cc] >= 0)
+                send(control, cc, combinedPedal(cc, live.controls[cc], true));
+        for (int keyNumber = 0; keyNumber < 128; ++keyNumber) {
+            if (sequenced[keyNumber] != 0)
+                continue;
+            if (live.held[keyNumber] != 0)
+                send(noteOn, keyNumber, live.held[keyNumber]);
+            else if (live.sustained[keyNumber] != 0) {
+                send(noteOn, keyNumber, live.sustained[keyNumber]);
+                send(noteOff, keyNumber, 0);
+            }
+        }
+    }
+
+    void applyLive(MidiEventType type, int keyNumber, int value)
+    {
+        if (type == MidiEventType::control) {
+            live.apply({control, static_cast<std::uint8_t>(keyNumber), static_cast<std::uint8_t>(value)}, score->defaults);
+            send(control, keyNumber, combinedPedal(keyNumber, value, true));
+        } else if (type == MidiEventType::noteOn) {
+            if (!running && !liveInitialized) {
+                if (live.controls[1] < 0)
+                    send(control, 1, score->modulation);
+                if (live.controls[11] < 0)
+                    send(control, 11, score->expression);
+                liveInitialized = true;
+            }
+            if (liveCount[keyNumber]++ == 0) {
+                live.apply({noteOn, static_cast<std::uint8_t>(keyNumber), static_cast<std::uint8_t>(value)}, score->defaults);
+                if (sequenced[keyNumber] == 0)
+                    send(noteOn, keyNumber, value);
+            }
+        } else if (liveCount[keyNumber] > 0 && --liveCount[keyNumber] == 0) {
+            live.apply({noteOff, static_cast<std::uint8_t>(keyNumber), 0}, score->defaults);
+            if (sequenced[keyNumber] == 0)
+                send(noteOff, keyNumber, 0);
+        }
+    }
+
+    void playEvent(const Message& event, int offset)
+    {
+        const auto [status, keyNumber, value] = event.bytes;
+        switch (status & 0xf0) {
+            case noteOn:
+                sequenced[keyNumber] = value;
+                if (liveCount[keyNumber] != 0)
+                    return;
+                break;
+            case noteOff:
+                sequenced[keyNumber] = 0;
+                if (liveCount[keyNumber] != 0)
+                    return;
+                break;
+            case control:
+                if (const auto index = pedalIndex(keyNumber); index >= 0) {
+                    sequencedPedals[index] = value;
+                    send(control, keyNumber, combinedPedal(keyNumber, value, false), offset);
+                    return;
+                }
+                if (keyNumber == 120 || keyNumber == 123)
+                    sequenced.fill(0);
+                break;
+            default: break;
+        }
+        midi.addEvent(event.bytes.data(), 3, offset);
     }
 
     void chase(Frame frame)
@@ -185,6 +286,9 @@ struct LaneRender {
                 send(noteOff, pitch, 0);
             }
         }
+        sequenced = state.held;
+        for (std::size_t i = 0; i < pedalNumbers.size(); ++i)
+            sequencedPedals[i] = state.controls[pedalNumbers[i]];
         running = true;
     }
 
@@ -275,7 +379,8 @@ void Playback::prepare(const Session& session, const TimeMap& timing, const Voic
         if (!score)
             score = std::make_shared<Score>(std::move(compiled));
         auto& lane = plan->routes.emplace_back(route, voice, std::move(score));
-        lane.midi.ensureSize(lane.score->midiBytes);
+        lane.live.controls.fill(-1);
+        lane.midi.ensureSize(lane.score->midiBytes + liveCapacity * 16);
     }
     reference = std::make_unique<Plan>();
     reference->setup = setup;
@@ -293,6 +398,19 @@ void Playback::setTransport(double position, bool newPlaying, TimeLoop newLoop)
     requestedLoopOut.store(newLoop.out);
     change.fetch_add(1);
 }
+
+bool Playback::monitor(const MidiDelivery& event)
+{
+    const auto scope = liveQueue.write(1);
+    if (scope.blockSize1 == 0) {
+        resetMonitor();
+        return false;
+    }
+    liveMessages[scope.startIndex1] = {{event.track, event.articulation}, event.type, event.key, event.value, ++liveSerial};
+    return true;
+}
+
+void Playback::resetMonitor() { flushThrough.store(liveSerial); }
 
 void Playback::render(float* const* output, int channels, int frames, double rate) noexcept
 {
@@ -320,6 +438,11 @@ void Playback::render(float* const* output, int channels, int frames, double rat
         }
     }
 
+    // Acquire the queued batch before the plan. A newly published route is then
+    // visible by the time its first live event reaches this callback.
+    const auto liveBatch = liveQueue.read(liveQueue.getNumReady());
+    const auto discard = flushThrough.load();
+    const bool resetLive = discard != flushedThrough;
     if (auto* next = pending.exchange(nullptr)) {
         if (active != nullptr) {
             for (auto& old : active->routes) {
@@ -330,11 +453,17 @@ void Playback::render(float* const* output, int channels, int frames, double rat
                     incoming->sent = old.sent;
                     incoming->running = old.running;
                     incoming->retryFlush = old.retryFlush;
+                    incoming->live = old.live;
+                    incoming->liveInitialized = old.liveInitialized;
+                    incoming->monitorTail = old.monitorTail;
+                    incoming->liveCount = old.liveCount;
+                    incoming->sequenced = old.sequenced;
+                    incoming->sequencedPedals = old.sequencedPedals;
                     if (incoming->score == old.score) {
                         incoming->next = old.next;
                         incoming->rebuild = old.rebuild;
                     }
-                } else if (old.running || old.retryFlush) {
+                } else if (old.running || old.retryFlush || old.hasLiveNotes()) {
                     old.silence();
                     old.process(nullptr, 0, std::min(frames, active->setup.block));
                 }
@@ -354,6 +483,7 @@ void Playback::render(float* const* output, int channels, int frames, double rat
         }
         return;
     }
+    flushedThrough = discard;
 
     const auto loopIn = std::llround(loop.in * rate);
     const auto loopOut = std::llround(loop.out * rate);
@@ -372,25 +502,50 @@ void Playback::render(float* const* output, int channels, int frames, double rat
             if (output[channel] != nullptr)
                 outputs[channel] = output[channel] + offset;
         for (auto& lane : active->routes) {
-            if (playing) {
-                if (locate || !lane.running || lane.rebuild) {
-                    // VST3 groups controller messages by parameter, so send the
-                    // previous pedal release separately from the rebuilt pedal value.
-                    if (lane.running || lane.retryFlush) {
-                        lane.silence();
-                        lane.process(nullptr, 0, 1);
-                    }
-                    lane.chase(cursor);
-                    lane.rebuild = false;
+            const bool reset = resetLive && offset == 0;
+            if (reset || lane.retryFlush || (playing && (locate || !lane.running || lane.rebuild))
+                || (!playing && lane.running)) {
+                if (lane.running || lane.retryFlush || lane.hasLiveNotes()) {
+                    // VST3 groups controllers by parameter. Flush before chasing
+                    // so a pedal release reaches the instrument on its own.
+                    lane.silence();
+                    lane.process(nullptr, 0, 1);
                 }
+                lane.sequenced.fill(0);
+                lane.sequencedPedals.fill(0);
+                if (reset) {
+                    lane.live = ChaseState{127, 0};
+                    lane.live.controls.fill(-1);
+                    lane.liveCount.fill(0);
+                    lane.liveInitialized = false;
+                }
+                if (playing)
+                    lane.chase(cursor);
+                lane.restoreLive(playing);
+                lane.rebuild = false;
+            }
+        }
+        if (offset == 0)
+            liveBatch.forEach([&](int index) {
+                const auto& item = liveMessages[index];
+                if (item.serial <= discard)
+                    return;
+                auto lane = std::ranges::lower_bound(active->routes, item.route, {}, &LaneRender::key);
+                if (lane != active->routes.end() && lane->key == item.route)
+                    lane->applyLive(item.type, item.key, item.value);
+            });
+        for (auto& lane : active->routes) {
+            if (playing)
                 while (lane.next < lane.score->events.size() && lane.score->events[lane.next].frame < cursor + count) {
                     const auto& event = lane.score->events[lane.next++];
-                    lane.midi.addEvent(event.bytes.data(), 3, static_cast<int>(event.frame - cursor));
+                    lane.playEvent(event, static_cast<int>(event.frame - cursor));
                 }
+            if (playing || !lane.midi.isEmpty() || lane.monitorTail > 0) {
+                if (!lane.midi.isEmpty() || lane.hasLiveNotes())
+                    lane.monitorTail = static_cast<int>(rate * 4);
+                else
+                    lane.monitorTail -= count;
                 lane.process(outputs.data(), usedChannels, count);
-            } else if (lane.running || lane.retryFlush) {
-                lane.silence();
-                lane.process(nullptr, 0, count);
             }
         }
         for (auto* channel : outputs)

@@ -8,6 +8,7 @@ int runMilestoneTests(const juce::File& artifacts, bool liveAudio);
 int runMilestone2Tests(const juce::File& fixture, const juce::File& artifacts, bool benchmark);
 int runMilestone3Tests(const juce::File& clips, const juce::File& instrument, const juce::File& artifacts,
                        bool requireSeekBudget);
+int runMilestone4Tests(const juce::File& fixture, const juce::File& artifacts, bool nativeMidi);
 #endif
 
 namespace {
@@ -50,6 +51,14 @@ public:
         const auto artifactsIndex = args.indexOf("--artifacts");
         const auto artifacts = artifactsIndex >= 0 && artifactsIndex + 1 < args.size()
             ? juce::File::getCurrentWorkingDirectory().getChildFile(args[artifactsIndex + 1]) : juce::File{};
+        if (const auto test = args.indexOf("--verify-milestone-4"); test >= 0 && test + 1 < args.size()) {
+            const auto fixture = juce::File::getCurrentWorkingDirectory().getChildFile(args[test + 1]);
+            const auto capture = juce::SystemStats::getEnvironmentVariable("SESSION_DAW_MIDI_ARTIFACTS", {});
+            const auto review = artifacts == juce::File{} && capture.isNotEmpty() ? juce::File(capture) : artifacts;
+            setApplicationReturnValue(runMilestone4Tests(fixture, review, args.contains("--live-midi")));
+            quit();
+            return;
+        }
         if (args.contains("--verify-milestone-3")) {
             const auto readPath = [&](const char* option) {
                 const auto i = args.indexOf(option);

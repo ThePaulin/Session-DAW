@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Session.h"
+#include "MidiRouting.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <atomic>
@@ -38,6 +39,8 @@ public:
     void setTransport(double seconds, bool playing, TimeLoop loop = {});
     void render(float* const* output, int channels, int frames, double rate) noexcept;
     void collect();
+    bool monitor(const MidiDelivery&);
+    void resetMonitor();
 
 private:
     struct Plan;
@@ -53,6 +56,12 @@ private:
     TimeLoop loop;
     std::int64_t cursor{};
     bool playing{};
+    static constexpr int liveCapacity = 2048;
+    struct LiveMessage { Route route; MidiEventType type; int key, value; std::uint64_t serial; };
+    std::array<LiveMessage, liveCapacity> liveMessages{};
+    juce::AbstractFifo liveQueue{liveCapacity};
+    std::atomic<std::uint64_t> flushThrough{};
+    std::uint64_t liveSerial{1}, flushedThrough{};
 };
 
 } // namespace daw

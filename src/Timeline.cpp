@@ -80,6 +80,8 @@ constexpr int rulerHeight = 28;
 constexpr int scrollbar = 10;
 constexpr int sectionHeight = 20;
 constexpr int trackHeight = 28;
+constexpr int armX = headerWidth - 92;
+Rectangle<int> armBounds(int y) { return {armX, y + 5, 18, 18}; }
 constexpr std::array lanes{Lane::marker, Lane::tempo, Lane::meter, Lane::key};
 }
 
@@ -427,17 +429,26 @@ void Timeline::paintArrange(Graphics& g) const
             g.setColour(shade);
             g.fillRect(0, y + 1, 3, row.height - 2);
             const auto* patch = patchFor(*track, Articulation::sustain);
-            const int labelWidth = headerWidth - (patch ? 88 : 20);
+            const int labelWidth = armX - 21;
             g.setFont(ui::font(11.5f, selected));
             g.setColour(ui::ink);
             g.drawFittedText(asText(track->name), 15, y, labelWidth, row.height, Justification::centredLeft, 1);
+            const bool armed = track->input.armed;
+            const auto button = armBounds(y).toFloat();
+            g.setColour(armed ? ui::record.withAlpha(recording ? 0.80f : 0.21f) : ui::control);
+            g.fillRoundedRectangle(button, ui::controlRadius);
+            g.setColour(armed ? ui::record : ui::line);
+            g.drawRoundedRectangle(button.reduced(0.5f), ui::controlRadius, 1.0f);
+            g.setColour(armed ? ui::ink : track->kind == TrackKind::staffOnly ? ui::disabled : ui::muted);
+            g.setFont(ui::font(10, true));
+            g.drawText("R", button.toNearestInt(), Justification::centred);
             if (patch) {
                 const Rectangle<float> badge(headerWidth - 68.0f, y + 6.0f, 62.0f, row.height - 12.0f);
                 g.setColour(ui::control);
                 g.fillRoundedRectangle(badge, ui::controlRadius);
                 g.setColour(ui::muted);
                 g.setFont(ui::font(10));
-                g.drawFittedText(asText(patch->name), badge.toNearestInt().reduced(4, 0), Justification::centred, 1);
+                g.drawText(asText(patch->name), badge.toNearestInt().reduced(4, 0), Justification::centred, true);
             }
         }
         g.setColour(ui::line);
@@ -736,6 +747,11 @@ void Timeline::mouseDown(const MouseEvent& e)
     const auto* row = rowAt(e.y);
     if (!row || row->track == 0)
         return;
+    const auto y = globalHeight() + row->top - roundToInt(vertical.getCurrentRangeStart());
+    if (armBounds(y).contains(e.getPosition()) && arm) {
+        arm(row->track);
+        return;
+    }
     if (const auto* item = regionAt(e.getPosition())) {
         if (e.getNumberOfClicks() > 1 && openRegion) {
             openRegion(item->id);

@@ -187,7 +187,7 @@ bool InstrumentHost::prime(const Session& session, const TimeMap& timing, Tick p
     for (auto it = loaded.begin(); it != loaded.end();) {
         auto& [route, voice] = *it;
         auto& slot = slots.at(route);
-        if (route.articulation != Articulation::sustain && !needed.contains(route) && slot.used < idle
+        if (route.articulation != Articulation::sustain && !needed.contains(route) && !monitoring.contains(route) && slot.used < idle
             && voice->plugin->getActiveEditor() == nullptr) {
             slot.info = {SlotStatus::disabled, {}};
             it = loaded.erase(it);

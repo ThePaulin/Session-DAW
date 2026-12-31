@@ -71,6 +71,37 @@ struct Patch {
     bool operator==(const Patch&) const = default;
 };
 
+enum class MidiFilter { all, notes, controllers };
+enum class AllocationMode { direct, perVoice, full };
+
+struct MidiDevice {
+    std::string identifier, name;
+    bool operator==(const MidiDevice&) const = default;
+};
+
+struct MidiMember {
+    MidiDevice device;
+    int channel{}; // Zero accepts all channels.
+    MidiFilter filter{};
+    bool operator==(const MidiMember&) const = default;
+};
+
+struct MidiGroup {
+    Id id{};
+    std::string name;
+    std::vector<MidiMember> members;
+    bool operator==(const MidiGroup&) const = default;
+};
+
+struct TrackInput {
+    MidiMember individual;
+    Id group{};
+    bool armed{}, monitor{true};
+    Articulation articulation{};
+    int percussionKey{-1}, percussionPitch{-1};
+    bool operator==(const TrackInput&) const = default;
+};
+
 struct Track {
     Id id{};
     std::string name, shortName, section;
@@ -78,6 +109,7 @@ struct Track {
     std::string clef{"Treble"};
     int transposition{}, low{0}, high{127};
     std::vector<Patch> patches;
+    TrackInput input;
     bool operator==(const Track&) const = default;
 };
 
@@ -143,6 +175,9 @@ struct Session {
     Tick playhead{};
     std::optional<Picture> picture;
     std::optional<double> playheadSeconds;
+    std::vector<MidiGroup> midiGroups;
+    AllocationMode allocation{};
+    int chordWindowMs{20};
 
     Id allocateId() { return nextId++; }
     const Track* track(Id id) const;

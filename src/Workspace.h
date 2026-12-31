@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Project.h"
+#include "MidiInput.h"
 #include "PictureMedia.h"
 #include "SlotEditor.h"
 #include "Timeline.h"
@@ -23,6 +24,9 @@ private:
     void reset(double sampleRate);
 #if SESSION_DAW_TESTS
     friend void verifyDeviceClock();
+    friend class Workspace;
+    std::atomic<double> testOnset{};
+    bool captureTestOnset{};
 #endif
     std::atomic<std::int64_t> elapsedNanos{};
     std::atomic<bool> active{};
@@ -46,6 +50,7 @@ public:
     void verifyMilestone2(const juce::File& instrument, const juce::File& artifacts, bool benchmark);
     void verifyMilestone3(const juce::File& clips, const juce::File& instrument, const juce::File& artifacts,
                           bool requireSeekBudget);
+    void verifyMilestone4(const juce::File& fixture, const juce::File& artifacts, bool nativeMidi);
 #endif
 
 private:
@@ -103,6 +108,22 @@ private:
     void addPictureMarker();
     void showSync();
     void playPause();
+    void toggleRecord();
+    void finishRecord();
+    void toggleArm(Id);
+    void startMidiPorts();
+    void scanMidi();
+    void serviceMidi();
+    void deliverMidi(const MidiDelivery&);
+    void reportAllocation(const MidiAllocation&);
+    void updateMonitorPlan();
+    void replayMonitor();
+    juce::String midiInputLabel(const Track&) const;
+    void showMidi();
+    void editMidiGroup(Id);
+    void editPercussionMap(Id);
+    void editChordWindow();
+    void changeTrackInput(Id, const std::function<void(TrackInput&)>&);
     Tick currentTick();
     Session snapshot();
     void replace(Session, juce::File = {}, juce::String name = "Untitled Cue");
@@ -145,6 +166,14 @@ private:
     AudioSetup audioSetup;
     juce::AudioDeviceManager devices;
     Transport transport;
+    std::unique_ptr<MidiPorts> midiPorts;
+    MidiRouter midiRouter;
+    std::optional<MidiTake> take;
+    MidiAllocation allocation;
+    std::map<std::pair<Route, Id>, MidiDelivery> liveNotes;
+    std::map<std::pair<Route, int>, MidiDelivery> liveControllers;
+    Voices monitoredVoices;
+    double nextMidiScan{};
     PicturePreview picturePreview;
     std::shared_ptr<const PictureSource> pictureSource;
     std::string requestedPicture;
@@ -176,7 +205,8 @@ private:
         locateButton{"1.1"}, undoButton{"Undo"}, redoButton{"Redo"},
         addTrackButton{"+ Instrument"}, addRegionButton{"+ Region"}, addEventButton{"+ Event"},
         itemsButton{"Navigate"}, noteButton{"Notes"}, articulationButton{"Articulation"},
-        slotButton{"Slots"}, zoomOutButton{"-"}, zoomInButton{"+"};
+        slotButton{"Slots"}, zoomOutButton{"-"}, zoomInButton{"+"},
+        midiButton{"MIDI Inputs"}, recordButton{juce::String::fromUTF8("●")};
     juce::TextButton syncButton{"Sync Points"}, inspectorButton{"Inspector"},
         frameBack{"<"}, frameForward{">"}, sourceCode{"--:--:--:--"};
     juce::Slider pictureScrubber{juce::Slider::LinearHorizontal, juce::Slider::NoTextBox};

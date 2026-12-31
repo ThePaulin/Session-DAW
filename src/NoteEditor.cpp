@@ -364,8 +364,16 @@ void NoteEditor::paint(Graphics& g)
     if (!item) {
         g.setColour(ui::muted);
         g.setFont(ui::font(15));
-        g.drawText("Select a MIDI region from Arrange or Navigate.", getLocalBounds().reduced(18),
-                   Justification::centredLeft);
+        auto sidebar = getLocalBounds().reduced(18);
+        if (const auto* selected = session.track(session.selectedTrack()); selected && inputLabel) {
+            g.setColour(ui::ink);
+            g.drawText(asText(selected->name), sidebar.removeFromTop(26), Justification::centredLeft);
+            g.setColour(selected->input.armed ? ui::record : ui::muted);
+            g.drawFittedText(inputLabel(*selected), sidebar.removeFromTop(26), Justification::centredLeft, 1);
+        }
+        g.setColour(ui::muted);
+        g.drawText(recording ? "Recording MIDI..." : "Select a MIDI region from Arrange or Navigate.",
+                   sidebar.removeFromTop(30), Justification::centredLeft);
         return;
     }
     const auto header = timeline.editorLeft();
@@ -396,6 +404,11 @@ void NoteEditor::paint(Graphics& g)
                          Justification::centredLeft, 1);
         g.setFont(ui::readoutFont(10));
         g.drawText("Channel " + String(patch->channel), 12, staff.getY() + 42, header - 24, 16, Justification::centredLeft);
+    }
+    if (inputLabel) {
+        g.setColour(track()->input.armed ? ui::record : ui::muted);
+        g.setFont(ui::font(11));
+        g.drawFittedText(inputLabel(*track()), 12, staff.getY() + 60, header - 24, 16, Justification::centredLeft, 1);
     }
     for (int i = 0; i < visiblePitches() + 1; ++i) {
         const auto pitch = highestPitch - i;
