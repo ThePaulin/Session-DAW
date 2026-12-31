@@ -1,0 +1,6 @@
+# Session DAW milestone work
+
+- Start with [the milestone and design review instructions](docs/milestones.md#design-review-for-each-milestone). Read the [functional design specification](docs/session_daw_design_spec.md), the [visual design bible](docs/session_daw_visual_design_bible.md), and open the reference image for each affected view before changing its UI or interaction.
+- Use the [product specification](docs/product-spec.md) and [architecture](docs/architecture.md) for project compatibility, supported workflows, and engine constraints. Use the milestone's exit gate to determine which features to implement. Document design decisions that differ from the references in the milestone's verification record.
+- Reuse `src/DesignTokens.h` for native UI styles and the shared timeline, transport, and selection from `Timeline` and `Workspace`. Use cue data for labels, notes, markers, and picture. Reference-image content illustrates the layout.
+- Before completing a UI milestone, review captures of the affected views against the references at the minimum and normal window sizes. Record the cue and action steps, checks, visual differences, and deferred design work in that milestone's verification record. Verify the shared timeline, transport, and selection across view changes.

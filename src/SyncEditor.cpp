@@ -51,6 +51,7 @@ struct SyncEditor::Row final : Component {
         include.setTooltip(asText(marker.text));
         include.onClick = change;
         code.setText(asText(picture.timecodeAt(*marker.frame)), dontSendNotification);
+        code.setFont(ui::readoutFont(12));
         code.setColour(Label::textColourId, ui::muted);
         tolerance.setText("1", false);
         tolerance.setTitle("Tolerance in frames for " + asText(marker.text));

@@ -10,7 +10,8 @@
 namespace daw {
 using namespace juce;
 namespace {
-constexpr int staffHeader = 25;
+constexpr int staffHeader = 28;
+constexpr int rollHeader = 26;
 constexpr int velocityLane = 1;
 constexpr int ccBase = 2;
 const std::array<int, 7> naturals{0, 2, 4, 5, 7, 9, 11};
@@ -55,11 +56,16 @@ String ccName(int number)
     return "CC " + String(number) + (name == nullptr ? String{} : "  " + String(name));
 }
 
-Colour noteColour(Articulation a)
+Colour noteColour(Articulation articulation, Colour family)
 {
-    if (a == Articulation::sustain)
-        return ui::accent;
-    return Colour::fromHSV(std::fmod(static_cast<float>(a) * 0.618034f, 1.0f), 0.42f, 0.92f, 1.0f);
+    switch (articulation) {
+        case Articulation::legato: return ui::strings;
+        case Articulation::spiccato: return ui::accent;
+        case Articulation::marcato: return Colour{0xff45a6c2};
+        case Articulation::pizzicato: return ui::brass;
+        case Articulation::tremolo: return ui::woodwinds;
+        default: return family;
+    }
 }
 }
 
@@ -121,18 +127,19 @@ void NoteEditor::setPlayhead(Tick tick)
 Rectangle<int> NoteEditor::bounds(Pane pane) const
 {
     const int left = timeline.editorLeft();
-    const int staffHeight = std::clamp(getHeight() / 3, 89, 136);
-    const int laneHeight = std::clamp(getHeight() / 5, 52, 112);
+    const int staffHeight = std::clamp(getHeight() / 3, 92, 152);
+    const int laneHeight = std::clamp(getHeight() / 5, 56, 116);
     if (pane == Pane::staff)
         return {left, staffHeader, getWidth() - left, staffHeight - staffHeader};
     if (pane == Pane::roll)
-        return {left, staffHeight, getWidth() - left, std::max(1, getHeight() - staffHeight - laneHeight)};
+        return {left, staffHeight + rollHeader, getWidth() - left,
+                std::max(1, getHeight() - staffHeight - rollHeader - laneHeight)};
     return {left, getHeight() - laneHeight, getWidth() - left, laneHeight};
 }
 
 void NoteEditor::resized()
 {
-    grid.setBounds(timeline.editorLeft() - 101, 3, 90, 20);
+    grid.setBounds(timeline.editorLeft() + 57, bounds(Pane::roll).getY() - rollHeader + 3, 91, 20);
     lane.setBounds(12, bounds(Pane::lane).getY() + 9, timeline.editorLeft() - 24, 24);
     highestPitch = std::max(highestPitch, visiblePitches() - 1);
 }
@@ -286,7 +293,7 @@ void NoteEditor::drawStaffNote(Graphics& g, const Note& note, bool picked) const
     const auto [written, octave] = displayedStep(note);
     const auto centre = staffCentre(written);
     const auto muted = unavailable && unavailable({region()->track, note.articulation});
-    const auto colour = muted ? ui::amber : picked ? ui::accent : ui::ink;
+    const auto colour = muted ? ui::amber : picked ? ui::focus : ui::ink;
     const auto end = static_cast<float>(timeline.xFor(region()->start + std::min(region()->length, note.start + note.length)));
     if (end > x + 8.0f) {
         g.setColour(colour.withAlpha(0.22f));
@@ -366,16 +373,30 @@ void NoteEditor::paint(Graphics& g)
     g.fillRect(0, 0, getWidth(), staffHeader);
     g.setColour(ui::ink);
     g.setFont(ui::font(11, true));
-    g.drawFittedText("Snap", 12, 0, 65, staffHeader, Justification::centredLeft, 1);
-    g.drawFittedText(asText(item->name) + "  /  " + asText(track()->name), header + 8, 0, getWidth() - header - 16,
+    g.drawText("Notation", 12, 0, header - 24, staffHeader, Justification::centredLeft);
+    g.drawFittedText(asText(track()->name) + "  /  " + asText(item->name), header + 8, 0, getWidth() - header - 16,
                      staffHeader, Justification::centredLeft, 1);
     const auto staff = bounds(Pane::staff);
     const auto roll = bounds(Pane::roll);
     const auto expression = bounds(Pane::lane);
-    g.setFont(ui::font(11));
+    const auto family = ui::familyColour(track()->section);
+    g.setColour(ui::background);
+    g.fillRect(staff);
+    g.setColour(ui::raised);
+    g.fillRect(0, roll.getY() - rollHeader, getWidth(), rollHeader);
+    g.setColour(ui::ink);
+    g.setFont(ui::font(11, true));
+    g.drawText("MIDI Editor", 12, roll.getY() - rollHeader, header - 24, rollHeader, Justification::centredLeft);
     g.setColour(ui::muted);
-    g.drawText(asText(track()->clef) + " clef", 12, staff.getY(), header - 24, staff.getHeight(),
-               Justification::centredLeft);
+    g.setFont(ui::font(11));
+    g.drawText("Grid", header + 10, roll.getY() - rollHeader, 44, rollHeader, Justification::centredLeft);
+    g.drawText(asText(track()->clef) + " clef", 12, staff.getY() + 8, header - 24, 16, Justification::centredLeft);
+    if (const auto* patch = patchFor(*track(), Articulation::sustain)) {
+        g.drawFittedText("Output  " + asText(patch->name), 12, staff.getY() + 25, header - 24, 16,
+                         Justification::centredLeft, 1);
+        g.setFont(ui::readoutFont(10));
+        g.drawText("Channel " + String(patch->channel), 12, staff.getY() + 42, header - 24, 16, Justification::centredLeft);
+    }
     for (int i = 0; i < visiblePitches() + 1; ++i) {
         const auto pitch = highestPitch - i;
         if (pitch < 0)
@@ -384,15 +405,19 @@ void NoteEditor::paint(Graphics& g)
         if (y + keyHeight > roll.getBottom())
             break;
         const bool black = naturalPitch(diatonic(pitch, false)) != pitch;
-        g.setColour(black ? ui::background : ui::raised);
-        g.fillRect(0, y, getWidth(), keyHeight);
-        g.setColour(black ? ui::line : ui::muted.withAlpha(0.77f));
-        g.fillRect(header - 46, y, black ? 28 : 45, keyHeight - 1);
+        g.setColour(black ? ui::background : ui::panel.brighter(0.035f));
+        g.fillRect(header, y, getWidth() - header, keyHeight);
+        g.setColour(ui::muted);
+        g.fillRect(header - 48, y, 47, keyHeight - 1);
+        if (black) {
+            g.setColour(ui::background);
+            g.fillRect(header - 48, y, 28, keyHeight - 1);
+        }
         g.setColour(ui::line);
-        g.drawHorizontalLine(y + keyHeight - 1, 0.0f, static_cast<float>(getWidth()));
+        g.drawHorizontalLine(y + keyHeight - 1, static_cast<float>(header - 48), static_cast<float>(getWidth()));
         if (pitch % 12 == 0) {
             g.setColour(ui::muted);
-            g.setFont(ui::font(9, true));
+            g.setFont(ui::readoutFont(10));
             g.drawText(noteName(pitch), 12, y - 2, header - 24, 10, Justification::centredLeft);
         }
     }
@@ -406,13 +431,16 @@ void NoteEditor::paint(Graphics& g)
     const int startX = timeline.xFor(item->start);
     const int endX = timeline.xFor(item->start + item->length);
     Graphics::ScopedSaveState context(g);
-    g.reduceClipRegion(staff.getUnion(expression));
+    RectangleList<int> editorLanes(staff);
+    editorLanes.add(roll);
+    editorLanes.add(expression);
+    g.reduceClipRegion(editorLanes);
     g.setColour(ui::background.withAlpha(0.63f));
     g.fillRect(header, staffHeader, std::max(0, std::min(startX, getWidth()) - header), getHeight() - staffHeader);
     g.fillRect(std::max(header, endX), staffHeader, std::max(0, getWidth() - std::max(header, endX)), getHeight() - staffHeader);
     const auto layer = staff.getUnion(expression);
     timeline.drawEditorGrid(g, layer);
-    g.setColour(ui::line.brighter(0.23f));
+    g.setColour(ui::muted.withAlpha(0.5f));
     auto drawStaff = [&](int centre) {
         for (int i = -2; i <= 2; ++i)
             g.drawHorizontalLine(centre + i * 6, static_cast<float>(staff.getX()), static_cast<float>(staff.getRight()));
@@ -427,7 +455,7 @@ void NoteEditor::paint(Graphics& g)
     auto draw = [&](const Note& note, bool picked) {
         if (note.start >= item->length)
             return;
-        const auto colour = noteColour(note.articulation);
+        const auto colour = noteColour(note.articulation, family);
         const bool missing = unavailable && unavailable({item->track, note.articulation});
         {
             Graphics::ScopedSaveState state(g);
@@ -440,8 +468,12 @@ void NoteEditor::paint(Graphics& g)
             const auto rect = noteBounds(note, Pane::roll).toFloat();
             g.setColour(missing ? ui::amber : colour.withAlpha(picked ? 1.0f : 0.70f));
             g.fillRoundedRectangle(rect, 2.0f);
+            if (note.articulation != Articulation::sustain && rect.getWidth() >= 12.0f) {
+                g.setColour(ui::ink.withAlpha(0.76f));
+                g.fillEllipse(rect.getX() + 3, rect.getCentreY() - 1, 2, 2);
+            }
             if (picked || missing) {
-                g.setColour(ui::ink);
+                g.setColour(picked ? ui::focus : ui::ink);
                 g.drawRoundedRectangle(rect, 2.0f, 1.0f);
             }
         }
@@ -481,17 +513,17 @@ void NoteEditor::paint(Graphics& g)
             const Point<float> at{static_cast<float>(timeline.xFor(item->start + cc.tick)),
                                   static_cast<float>(valueY(cc.value))};
             if (!first) {
-                g.setColour(ui::accent.withAlpha(0.55f));
+                g.setColour(ui::muted);
                 g.drawLine(last.x, last.y, at.x, last.y, 1.0f);
                 g.drawLine(at.x, last.y, at.x, at.y, 1.0f);
             }
-            g.setColour(cc.id == focusedController && cc.id != 0 ? ui::ink : ui::accent);
+            g.setColour(cc.id == focusedController && cc.id != 0 ? ui::focus : ui::ink);
             g.fillEllipse(at.x - 3, at.y - 3, 6, 6);
             last = at;
             first = false;
         }
         if (!first) {
-            g.setColour(ui::accent.withAlpha(0.55f));
+            g.setColour(ui::muted);
             g.drawLine(last.x, last.y, static_cast<float>(endX), last.y, 1.0f);
         }
     }

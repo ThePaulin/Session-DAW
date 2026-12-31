@@ -12,11 +12,9 @@ namespace daw {
 using namespace juce;
 
 namespace {
-constexpr int inspectorWidth = 294;
-constexpr int frame = 16;
-constexpr int toolbarY = 162;
-constexpr int timelineY = 205;
-constexpr int statusHeight = 29;
+constexpr int frame = 8;
+constexpr int timelineY = 116;
+constexpr int statusHeight = 24;
 const StringArray clefs{"Treble", "Bass", "Alto", "Tenor", "Percussion", "Grand Staff"};
 const auto separator = String::fromUTF8(" · ");
 const String rangeField{"Sounding range (MIDI min-max)"};
@@ -142,16 +140,16 @@ class Workspace::Theme final : public LookAndFeel_V4 {
 public:
     Theme()
     {
-        setColour(TextButton::buttonColourId, ui::raised);
+        setColour(TextButton::buttonColourId, ui::control);
         setColour(TextButton::textColourOffId, ui::ink);
-        setColour(TextButton::textColourOnId, ui::accent);
+        setColour(TextButton::textColourOnId, ui::focus);
         setColour(PopupMenu::backgroundColourId, ui::panel);
         setColour(PopupMenu::textColourId, ui::ink);
         setColour(PopupMenu::highlightedBackgroundColourId, ui::raised.brighter(0.20f));
         setColour(PopupMenu::highlightedTextColourId, ui::ink);
         setColour(TextEditor::backgroundColourId, ui::background);
         setColour(TextEditor::outlineColourId, ui::line);
-        setColour(TextEditor::focusedOutlineColourId, ui::accent);
+        setColour(TextEditor::focusedOutlineColourId, ui::focus);
         setColour(TextEditor::textColourId, ui::ink);
         setColour(TextEditor::highlightColourId, ui::accent.withAlpha(0.35f));
         setColour(TextEditor::highlightedTextColourId, ui::ink);
@@ -162,23 +160,43 @@ public:
         setColour(Label::textColourId, ui::ink);
         setColour(AlertWindow::backgroundColourId, ui::panel);
         setColour(AlertWindow::textColourId, ui::ink);
+        setColour(Slider::trackColourId, ui::accent);
+        setColour(Slider::backgroundColourId, ui::control);
+        setColour(Slider::thumbColourId, ui::ink);
+        setColour(ToggleButton::tickColourId, ui::accent);
+        setColour(ToggleButton::tickDisabledColourId, ui::disabled);
     }
 
-    Font getTextButtonFont(TextButton&, int) override { return ui::font(13, true); }
+    Font getTextButtonFont(TextButton& button, int) override
+    {
+        return button.getComponentID() == "readout" ? ui::readoutFont(12) : ui::font(12);
+    }
+
+    void drawButtonText(Graphics& g, TextButton& button, bool, bool) override
+    {
+        const auto id = button.getToggleState() ? TextButton::textColourOnId : TextButton::textColourOffId;
+        g.setColour(button.isEnabled() ? button.findColour(id) : ui::disabled);
+        g.setFont(getTextButtonFont(button, button.getHeight()));
+        g.drawFittedText(button.getButtonText(), button.getLocalBounds().reduced(3, 0), Justification::centred, 1);
+    }
 
     void drawButtonBackground(Graphics& g, Button& button, const Colour& base, bool hover, bool down) override
     {
         const auto rect = button.getLocalBounds().toFloat().reduced(0.5f);
+        const auto tab = button.getComponentID() == "view-tab";
         const auto chosen = button.getToggleState();
-        auto colour = chosen ? ui::accent.withAlpha(0.15f) : base;
+        const auto radius = tab ? rect.getHeight() / 2.0f : ui::controlRadius;
+        auto colour = chosen ? (tab ? ui::accent : base.interpolatedWith(ui::accent, 0.16f)) : base;
         if (hover || down)
             colour = colour.brighter(down ? 0.24f : 0.13f);
         if (!button.isEnabled())
             colour = colour.withMultipliedAlpha(0.34f);
         g.setColour(colour);
-        g.fillRoundedRectangle(rect, 5.0f);
-        g.setColour(chosen || button.hasKeyboardFocus(false) ? ui::accent.withAlpha(0.75f) : ui::line);
-        g.drawRoundedRectangle(rect, 5.0f, 1.0f);
+        g.fillRoundedRectangle(rect, radius);
+        if (!tab || button.hasKeyboardFocus(false)) {
+            g.setColour(button.hasKeyboardFocus(false) ? ui::focus : hover ? ui::strongLine : ui::line);
+            g.drawRoundedRectangle(rect, radius, 1.0f);
+        }
     }
 };
 
@@ -315,6 +333,15 @@ private:
     }
 };
 
+void Workspace::InspectorViewport::paint(Graphics& g)
+{
+    const auto bounds = getLocalBounds().toFloat();
+    g.setColour(ui::panel);
+    g.fillRoundedRectangle(bounds, ui::panelRadius);
+    g.setColour(ui::line);
+    g.drawRoundedRectangle(bounds.reduced(0.5f), ui::panelRadius, 1.0f);
+}
+
 class Workspace::PatchWindow final : public DocumentWindow {
 public:
     PatchWindow(Route selected, std::shared_ptr<PluginVoice> instance, AudioProcessorEditor* editor, Action close)
@@ -340,51 +367,72 @@ Workspace::Workspace(File appData, bool useAudio)
     setLookAndFeel(theme.get());
     setWantsKeyboardFocus(true);
     for (auto* button : {&newButton, &openButton, &saveButton, &templatesButton, &resourcesButton,
-                         &playButton, &startButton, &previousButton, &nextButton, &locateButton,
+                         &playButton, &startButton, &stopButton, &loopButton, &previousButton, &nextButton, &locateButton,
                          &undoButton, &redoButton, &addTrackButton, &addRegionButton, &addEventButton,
-                         &itemsButton, &noteButton, &articulationButton, &slotButton, &zoomOutButton, &zoomInButton})
+                         &itemsButton, &noteButton, &articulationButton, &slotButton, &zoomOutButton, &zoomInButton,
+                         &syncButton, &inspectorButton})
         addAndMakeVisible(*button);
     for (std::size_t index = 0; index < tabs.size(); ++index) {
         addAndMakeVisible(tabs[index]);
+        tabs[index].setComponentID("view-tab");
+        tabs[index].setColour(TextButton::buttonColourId, ui::raised);
+        tabs[index].setColour(TextButton::textColourOnId, ui::background);
         tabs[index].onClick = [this, index] { changeView(static_cast<Timeline::View>(index)); };
     }
-    for (auto* label : {&nameLabel, &timeLabel, &clockLabel, &statusLabel}) {
+    for (auto* label : {&nameLabel, &readouts, &clockLabel, &statusLabel}) {
         label->setBorderSize(BorderSize<int>{});
         addAndMakeVisible(*label);
     }
-    for (auto* control : std::array<Component*, 6>{&picturePreview, &pictureScrubber, &frameBack, &frameForward,
-                                                   &sourceCode, &syncButton})
+    for (auto* control : std::array<Component*, 5>{&picturePreview, &pictureScrubber, &frameBack, &frameForward, &sourceCode})
         addChildComponent(*control);
     frameBack.setTooltip("Previous picture frame (Alt or Option + Left)");
     frameForward.setTooltip("Next picture frame (Alt or Option + Right)");
     sourceCode.setTooltip("Locate by source timecode");
+    sourceCode.setComponentID("readout");
     pictureScrubber.setTitle("Scrub picture frames");
+    picturePreview.thumbnailsChanged = [this](const auto& frames) { timeline.setPictureThumbnails(frames); };
     pictureScrubber.onValueChange = [this] { seekFrame(std::llround(pictureScrubber.getValue())); };
     frameBack.onClick = [this] { stepPicture(-1); };
     frameForward.onClick = [this] { stepPicture(1); };
     sourceCode.onClick = [this] { locatePicture(); };
     syncButton.onClick = [this] { showSync(); };
-    nameLabel.setFont(ui::font(14, true));
-    timeLabel.setFont(ui::font(15, true));
+    nameLabel.setFont(ui::font(12));
+    nameLabel.setColour(Label::textColourId, ui::muted);
+    readouts.setFont(ui::readoutFont(12));
+    readouts.setJustificationType(Justification::centred);
+    readouts.setTitle("Tempo, time, time signature, key and picture frame rate");
     clockLabel.setJustificationType(Justification::centredRight);
     clockLabel.setFont(ui::font(12));
     clockLabel.setColour(Label::textColourId, ui::muted);
     statusLabel.setFont(ui::font(12));
-    playButton.setColour(TextButton::buttonColourId, Colour(0xff254341));
+    playButton.setColour(TextButton::textColourOnId, ui::play);
     startButton.setTooltip("Return to start (Home)");
+    stopButton.setTooltip("Stop playback and return to the start of the cue");
+    loopButton.setTooltip("Enable or disable the loop range set in the Video inspector");
+    inspectorButton.setTooltip("Show or hide the inspector and picture preview");
     locateButton.setTooltip("Locate to a bar and beat");
+    locateButton.setComponentID("readout");
     previousButton.setTooltip("Previous marker");
     nextButton.setTooltip("Next marker");
     zoomInButton.setTooltip("Zoom in horizontally");
     zoomOutButton.setTooltip("Zoom out horizontally");
     addEventButton.setTooltip("Add a conductor event at the playhead");
     resourcesButton.setTooltip("View and relink external resources");
-    addAndMakeVisible(timeline);
+    addAndMakeVisible(timeline, 0);
     addAndMakeVisible(inspectorViewport);
     inspectorViewport.setScrollBarsShown(true, false);
     inspectorViewport.setScrollBarThickness(9);
     inspectorViewport.getVerticalScrollBar().setColour(ScrollBar::thumbColourId, ui::line.brighter(0.2f));
+    inspectorButton.setToggleState(inspectorOpen, dontSendNotification);
+    inspectorButton.onClick = [this] {
+        inspectorOpen = !inspectorOpen;
+        inspectorButton.setToggleState(inspectorOpen, dontSendNotification);
+        updateInspectorVisibility();
+        resized();
+        repaint();
+    };
 
+    timeline.globalLayoutChanged = [this] { resized(); repaint(); };
     timeline.select = [this](Selection item) { chooseSelection(item); };
     timeline.seek = [this](Tick tick) { seek(tick); };
     timeline.scrubPicture = [this](Tick tick) { scrubPicture(tick); };
@@ -413,6 +461,19 @@ Workspace::Workspace(File appData, bool useAudio)
     resourcesButton.onClick = [this] { showResources(); };
     playButton.onClick = [this] { playPause(); };
     startButton.onClick = [this] { seek(0, true); };
+    stopButton.onClick = [this] {
+        if (transport.isPlaying() || startDeadline != 0.0)
+            playPause();
+        seek(0, true);
+    };
+    loopButton.onClick = [this] {
+        if (const auto& clip = session().picture; clip && clip->loop) {
+            const bool enabled = !clip->loop->enabled;
+            edit(enabled ? "Enable picture loop" : "Disable picture loop", [enabled](Session& cue) {
+                cue.picture->loop->enabled = enabled;
+            });
+        }
+    };
     previousButton.onClick = [this] { navigateEvent(-1); };
     nextButton.onClick = [this] { navigateEvent(1); };
     locateButton.onClick = [this] { locate(); };
@@ -456,96 +517,112 @@ void Workspace::paint(Graphics& g)
 {
     g.fillAll(ui::background);
     g.setColour(ui::panel);
-    g.fillRect(0, 0, getWidth(), 119);
+    g.fillRect(0, 0, getWidth(), 74);
+    g.fillRect(0, getHeight() - statusHeight, getWidth(), statusHeight);
     g.setColour(ui::line);
-    g.drawHorizontalLine(54, 0.0f, static_cast<float>(getWidth()));
-    g.drawHorizontalLine(118, 0.0f, static_cast<float>(getWidth()));
-    g.drawHorizontalLine(getHeight() - statusHeight, 0.0f, static_cast<float>(getWidth()));
-    g.setColour(ui::accent.withAlpha(0.18f));
-    g.fillRoundedRectangle(17.0f, 14.0f, 26.0f, 26.0f, 6.0f);
+    for (const int y : {35, 73, getHeight() - statusHeight})
+        g.drawHorizontalLine(y, 0.0f, static_cast<float>(getWidth()));
+
     g.setColour(ui::accent);
-    g.fillRoundedRectangle(23.0f, 22.0f, 3.0f, 10.0f, 1.0f);
-    g.fillRoundedRectangle(29.0f, 19.0f, 3.0f, 16.0f, 1.0f);
-    g.fillRoundedRectangle(35.0f, 24.0f, 3.0f, 6.0f, 1.0f);
+    for (const auto bar : {Rectangle<float>(12, 14, 2, 10), Rectangle<float>(17, 10, 2, 18),
+                           Rectangle<float>(22, 16, 2, 7)})
+        g.fillRoundedRectangle(bar, 1.0f);
     g.setColour(ui::ink);
-    g.setFont(ui::font(15, true));
-    g.drawText("Session DAW", 52, 0, 105, 54, Justification::centredLeft);
+    g.setFont(ui::font(13, true));
+    g.drawText("Session DAW", 32, 0, 98, 35, Justification::centredLeft);
+    g.setColour(ui::raised);
+    g.fillRoundedRectangle(tabs.front().getBounds().getUnion(tabs.back().getBounds()).expanded(2, 1).toFloat(), 13.0f);
+    g.setColour(ui::background);
+    g.fillRoundedRectangle(readouts.getBounds().toFloat(), ui::controlRadius);
+
     g.setColour(ui::line);
-    g.drawVerticalLine(158, 16.0f, 38.0f);
-    g.setColour(ui::panel);
-    g.fillRoundedRectangle(inspectorViewport.getBounds().toFloat(), 6.0f);
-    g.setColour(ui::line);
-    g.drawRoundedRectangle(inspectorViewport.getBounds().toFloat().reduced(0.5f), 6.0f, 1.0f);
     g.drawRect(timeline.getBounds().expanded(1), 1);
 }
 
 void Workspace::resized()
 {
-    auto place = [](Component& c, Rectangle<int>& row, int width, int gap = 7) {
+    if (getWidth() == 0 || getHeight() == 0)
+        return;
+    auto place = [](Component& c, Rectangle<int>& row, int width, int gap = 4) {
         c.setBounds(row.removeFromLeft(width));
         row.removeFromLeft(gap);
     };
-    auto files = Rectangle<int>(getWidth() - 416, 13, 400, 28);
-    place(newButton, files, 60);
-    place(openButton, files, 62);
-    place(saveButton, files, 62);
-    place(templatesButton, files, 91);
-    place(resourcesButton, files, 91);
-    nameLabel.setBounds(174, 0, std::max(0, getWidth() - 606), 54);
+    auto files = Rectangle<int>(128, 6, getWidth() - 136, 24);
+    place(newButton, files, 48);
+    place(openButton, files, 48);
+    place(saveButton, files, 48);
+    place(templatesButton, files, 73);
+    place(resourcesButton, files, 72, 12);
+    nameLabel.setBounds(files);
 
-    auto transportRow = Rectangle<int>(frame, 71, getWidth() - 2 * frame, 32);
-    place(startButton, transportRow, 37);
-    place(playButton, transportRow, 72, 12);
-    place(previousButton, transportRow, 79);
-    place(nextButton, transportRow, 79, 18);
-    place(locateButton, transportRow, 125, 10);
-    place(timeLabel, transportRow, 128);
-    clockLabel.setBounds(transportRow.removeFromRight(206));
-
-    auto nav = Rectangle<int>(frame, 128, getWidth() - 2 * frame, 29);
+    auto transportRow = Rectangle<int>(frame + 2, 42, getWidth() - 2 * frame - 2, 25);
+    const bool compact = getWidth() < 1060;
     for (auto& tab : tabs)
-        place(tab, nav, 88);
-    redoButton.setBounds(nav.removeFromRight(67));
-    nav.removeFromRight(7);
-    undoButton.setBounds(nav.removeFromRight(67));
-
-    const auto workWidth = getWidth() - 3 * frame - inspectorWidth;
-    auto toolbar = Rectangle<int>(frame, toolbarY + 8, workWidth, 27);
-    if (view == Timeline::View::arrange) {
-        place(addTrackButton, toolbar, 102);
-        place(addRegionButton, toolbar, 82);
+        place(tab, transportRow, 56, 2);
+    transportRow.removeFromLeft(8);
+    place(startButton, transportRow, 30);
+    place(playButton, transportRow, 66);
+    place(stopButton, transportRow, 41);
+    place(loopButton, transportRow, 41, 8);
+    place(locateButton, transportRow, 68, 8);
+    inspectorButton.setBounds(transportRow.removeFromRight(72));
+    if (!compact) {
+        transportRow.removeFromRight(4);
+        syncButton.setBounds(transportRow.removeFromRight(86));
     }
-    place(addEventButton, toolbar, 81);
-    place(itemsButton, toolbar, 84);
-    zoomInButton.setBounds(toolbar.removeFromRight(29));
-    toolbar.removeFromRight(6);
-    zoomOutButton.setBounds(toolbar.removeFromRight(29));
+    transportRow.removeFromRight(8);
+    readouts.setBounds(transportRow);
+
+    const bool scoreView = view == Timeline::View::score;
+    auto toolbar = Rectangle<int>(frame, scoreView ? 78 : 82, getWidth() - 2 * frame, scoreView ? 22 : 26);
+    if (view == Timeline::View::arrange) {
+        place(addTrackButton, toolbar, 98);
+        place(addRegionButton, toolbar, 74);
+    }
     if (view == Timeline::View::edit) {
-        place(noteButton, toolbar, 64);
-        place(articulationButton, toolbar, 95);
+        place(noteButton, toolbar, 62);
+        place(articulationButton, toolbar, 84);
     }
     if (view == Timeline::View::edit || view == Timeline::View::arrange)
-        place(slotButton, toolbar, 57);
-    if (view == Timeline::View::arrange)
-        place(syncButton, toolbar, 97);
+        place(slotButton, toolbar, 54, 12);
+    place(addEventButton, toolbar, 76);
+    place(itemsButton, toolbar, 72);
+    place(previousButton, toolbar, 70);
+    place(nextButton, toolbar, 70);
+    if (compact)
+        place(syncButton, toolbar, 86);
+    zoomInButton.setBounds(toolbar.removeFromRight(29));
+    toolbar.removeFromRight(4);
+    zoomOutButton.setBounds(toolbar.removeFromRight(29));
+    toolbar.removeFromRight(8);
+    redoButton.setBounds(toolbar.removeFromRight(54));
+    toolbar.removeFromRight(4);
+    undoButton.setBounds(toolbar.removeFromRight(54));
 
-    const int contentHeight = getHeight() - timelineY - statusHeight - 9;
-    timeline.setBounds(frame, timelineY, workWidth, contentHeight);
-    auto inspectorArea = Rectangle<int>(timeline.getRight() + frame, toolbarY + 8, inspectorWidth,
-                                         contentHeight + timelineY - toolbarY - 8);
-    if (picturePreview.isVisible()) {
-        picturePreview.setBounds(inspectorArea.removeFromTop(165));
-        auto controls = inspectorArea.removeFromTop(31).reduced(0, 2);
-        place(frameBack, controls, 31, 4);
-        place(frameForward, controls, 31, 5);
-        sourceCode.setBounds(controls.removeFromRight(107));
-        pictureScrubber.setBounds(controls.reduced(4, 0));
-        inspectorArea.removeFromTop(7);
+    const int top = scoreView ? timelineY - 12 : timelineY;
+    const int dockWidth = scoreView ? std::clamp(getWidth() / 6, 208, 224) : ui::inspectorWidth;
+    const Rectangle<int> work(frame, top, getWidth() - 2 * frame, getHeight() - top - statusHeight - frame);
+    timeline.setBounds(work);
+    timeline.setInspectorInset(inspectorOpen ? dockWidth + frame : 0);
+    if (inspectorOpen) {
+        auto inspectorArea = work.withTrimmedTop(timeline.globalHeight() + frame).withTrimmedBottom(frame)
+            .removeFromRight(dockWidth);
+        if (picturePreview.isVisible()) {
+            picturePreview.setBounds(inspectorArea.removeFromTop(scoreView ? dockWidth * 9 / 16 : 148));
+            auto controls = inspectorArea.removeFromTop(29).reduced(0, 2);
+            place(frameBack, controls, 28);
+            place(frameForward, controls, 28);
+            sourceCode.setBounds(controls.removeFromRight(91));
+            pictureScrubber.setBounds(controls.reduced(4, 0));
+            inspectorArea.removeFromTop(5);
+        }
+        inspectorViewport.setBounds(inspectorArea);
+        if (inspector)
+            inspector->layout(inspectorViewport.getWidth() - 10);
     }
-    inspectorViewport.setBounds(inspectorArea);
-    if (inspector)
-        inspector->layout(inspectorViewport.getWidth() - 10);
-    statusLabel.setBounds(frame, getHeight() - statusHeight, getWidth() - frame * 2, statusHeight);
+    auto statusArea = Rectangle<int>(frame, getHeight() - statusHeight, getWidth() - frame * 2, statusHeight);
+    clockLabel.setBounds(statusArea.removeFromRight(220));
+    statusLabel.setBounds(statusArea);
 }
 
 void Workspace::status(const String& message, bool error)
@@ -588,6 +665,7 @@ void Workspace::timerCallback()
         setPlaybackPosition(seconds, false);
         playButton.setButtonText("Play");
     }
+    playButton.setToggleState(transport.isPlaying(), dontSendNotification);
     displayPosition(seconds, transport.isPlaying(), wrapped);
     clockLabel.setText(reading.audioActive ? "Audio device clock" : String("System clock") + separator + "no audio device", dontSendNotification);
     clockLabel.setTooltip(clockError);
@@ -613,9 +691,8 @@ void Workspace::displayPosition(double seconds, bool follow, bool discontinuity)
     if (tick != displayedTick || follow || discontinuity) {
         displayedTick = tick;
         timeline.setPlayhead(tick, follow);
-        locateButton.setButtonText(transportPosition(timing, tick));
-        timeLabel.setText(timeLabelFor(seconds), dontSendNotification);
     }
+    updateReadouts(seconds, tick);
     if (const auto& clip = session().picture) {
         const auto sampleRounding = hadAudio && transport.isPlaying() ? 0.5 / clock.setup().rate : 0.0;
         const auto frame = clip->displayedFrame(seconds + sampleRounding);
@@ -630,6 +707,25 @@ void Workspace::displayPosition(double seconds, bool follow, bool discontinuity)
             sourceCode.setButtonText(frame ? asText(clip->timecodeAt(*frame)) : String::fromUTF8("—"));
         }
     }
+}
+
+void Workspace::updateReadouts(double seconds, Tick tick)
+{
+    locateButton.setButtonText(transportPosition(timing, tick));
+    auto time = timeLabelFor(seconds);
+    auto rate = String{};
+    if (const auto& clip = session().picture) {
+        rate = "   " + ui::frameRateLabel(clip->rate);
+        const auto sampleRounding = hadAudio && transport.isPlaying() ? 0.5 / clock.setup().rate : 0.0;
+        if (const auto frame = clip->displayedFrame(seconds + sampleRounding))
+            time = asText(clip->timecodeAt(*frame));
+    }
+    const auto* tempo = ui::conductorAt(session(), Lane::tempo, tick);
+    const auto* meter = ui::conductorAt(session(), Lane::meter, tick);
+    const auto* key = ui::conductorAt(session(), Lane::key, tick);
+    const auto bpm = tempo ? String(tempo->bpm, 2) + " BPM" : String{};
+    readouts.setText(bpm + "  " + time + "  " + (meter ? ui::eventLabel(*meter) : String{})
+                         + "  " + (key ? ui::eventLabel(*key) : String{}) + rate, dontSendNotification);
 }
 
 void Workspace::seek(Tick tick, bool follow)
@@ -714,21 +810,33 @@ void Workspace::refresh()
     undoButton.setTooltip(asText(history.undoLabel()));
     redoButton.setTooltip(asText(history.redoLabel()));
     addRegionButton.setEnabled(session().selectedTrack() != 0);
-    syncButton.setVisible(view == Timeline::View::arrange);
     syncButton.setEnabled(session().picture.has_value());
-    const bool showPreview = session().picture.has_value() || session().selection.kind == SelectionKind::picture;
-    for (auto* control : std::array<Component*, 5>{&picturePreview, &pictureScrubber, &frameBack, &frameForward, &sourceCode}) {
-        control->setVisible(showPreview);
-        control->setEnabled(session().picture.has_value());
-    }
-    if (const auto& picture = session().picture)
+    const auto& picture = session().picture;
+    loopButton.setEnabled(picture && picture->loop.has_value());
+    loopButton.setToggleState(picture && picture->loop && picture->loop->enabled, dontSendNotification);
+    updateInspectorVisibility();
+    if (picture)
         pictureScrubber.setRange(0, static_cast<double>(std::max<Frame>(1, picture->frames - 1)), 1);
     slotButton.setEnabled(session().selectedTrack() != 0);
     noteButton.setEnabled(session().selection.kind == SelectionKind::region);
     articulationButton.setEnabled(!session().noteSelection.empty());
+    timeline.setCueTitle(cueName);
     timeline.refresh();
+    const auto seconds = transport.update(clock.read());
+    updateReadouts(seconds, timing.tickAt(seconds));
     buildInspector();
     resized();
+}
+
+void Workspace::updateInspectorVisibility()
+{
+    inspectorViewport.setVisible(inspectorOpen);
+    const bool hasPicture = session().picture.has_value();
+    const bool showPreview = inspectorOpen && (hasPicture || session().selection.kind == SelectionKind::picture);
+    for (auto* component : std::array<Component*, 5>{&picturePreview, &pictureScrubber, &frameBack, &frameForward, &sourceCode}) {
+        component->setVisible(showPreview);
+        component->setEnabled(hasPicture);
+    }
 }
 
 void Workspace::chooseSelection(Selection item)
@@ -1075,7 +1183,8 @@ void Workspace::buildInspector()
         form.heading("INSPECTOR", "Cue", "Select an instrument, region or conductor event.");
     }
     inspectorViewport.setViewedComponent(inspector.get(), false);
-    inspector->layout(inspectorViewport.getWidth() - 10);
+    if (inspectorViewport.getWidth() > 0)
+        inspector->layout(inspectorViewport.getWidth() - 10);
     if (sameSelection)
         inspectorViewport.setViewPosition(0, previousY);
 }
@@ -1611,7 +1720,7 @@ void Workspace::showItems()
     }
     popup.addSeparator();
     popup.addSubMenu("MIDI Regions", regions, regions.getNumItems() > 0);
-    popup.addItem("Video Track", [this] { changeView(Timeline::View::arrange); chooseSelection({SelectionKind::picture, 0}); });
+    popup.addItem("Video Track", [this] { chooseSelection({SelectionKind::picture, 0}); });
     menu(std::move(popup), itemsButton);
 }
 
@@ -1997,26 +2106,28 @@ void Workspace::verifyInterface(const juce::File& artifacts)
     };
     auto apply = [&] { auto action = inspector->apply; action(); };
     const auto factory = factoryOrchestra();
-    require(session() == factory && session().tracks.size() == 20 && session().resources.empty(),
+    require(session() == factory && session().tracks.size() == 22 && session().resources.empty(),
             "factory roster and empty plug-in setup");
     const auto dragMouse = [&](Point<float> at, Point<float> down, int clicks, bool dragged) {
         const auto now = Time::getCurrentTime();
         return MouseEvent(Desktop::getInstance().getMainMouseSource(), at, ModifierKeys::leftButtonModifier,
                           0, 0, 0, 0, 0, &timeline, &timeline, now, down, now, clicks, dragged);
     };
-    const float firstTrackY = static_cast<float>(timeline.laneBounds(Lane::marker).getBottom() + 79);
-    const Point<float> create{224, firstTrackY};
+    const float firstTrackY = static_cast<float>(timeline.globalHeight() + 20 + 14);
+    const Point<float> create{static_cast<float>(timeline.xFor(quarter / 4)), firstTrackY};
     timeline.mouseDown(dragMouse(create, create, 2, false));
     timeline.mouseUp(dragMouse(create, create, 2, false));
     require(session().regions.size() == 1, "double-click an empty timeline cell to create a region");
     const auto dragId = session().selection.id;
-    const Point<float> from{260, firstTrackY}, moved{308, firstTrackY + 34};
+    const Point<float> from{static_cast<float>(timeline.xFor(quarter)), firstTrackY}, moved{from.x + 48, firstTrackY + 28};
     timeline.mouseDown(dragMouse(from, from, 1, false));
     timeline.mouseDrag(dragMouse(moved, from, 1, true));
     timeline.mouseUp(dragMouse(moved, from, 1, true));
     require(session().region(dragId)->track == session().tracks[1].id
             && session().region(dragId)->start == 5 * quarter / 4, "drag moves a region in time and between tracks");
-    const Point<float> edge{448, moved.y}, trimmed{424, moved.y};
+    const auto& dragged = *session().region(dragId);
+    const Point<float> edge{static_cast<float>(timeline.xFor(dragged.start + dragged.length) - 4), moved.y};
+    const Point<float> trimmed{edge.x - 24, edge.y};
     timeline.mouseDown(dragMouse(edge, edge, 1, false));
     timeline.mouseDrag(dragMouse(trimmed, edge, 1, true));
     timeline.mouseUp(dragMouse(trimmed, edge, 1, true));
@@ -2035,7 +2146,7 @@ void Workspace::verifyInterface(const juce::File& artifacts)
             && session().track(added)->low == 23, "roster metadata editing through inspector");
     duplicateTrack(added);
     const auto duplicate = session().selectedTrack();
-    require(session().tracks.size() == 22, "duplicate roster instrument");
+    require(session().tracks.size() == factory.tracks.size() + 2, "duplicate roster instrument");
     moveTrack(duplicate, -1);
     require(session().tracks[session().tracks.size() - 2].id == duplicate, "reorder roster instrument");
     removeSelected();
@@ -2089,6 +2200,22 @@ void Workspace::verifyInterface(const juce::File& artifacts)
     const std::array<String, 4> names{"arrange", "edit", "score", "space"};
     if (artifacts != File{})
         require(artifacts.createDirectory().wasOk(), "create rendered acceptance output directory");
+    auto capture = [&](const String& name, const Image& image) {
+        const auto imageFile = artifacts.getChildFile(name + ".png");
+        require(!imageFile.exists() || imageFile.deleteFile(), "replace previous acceptance screenshot");
+        FileOutputStream stream(imageFile);
+        require(stream.openedOk() && PNGImageFormat().writeImageToStream(image, stream), "write view screenshot");
+    };
+    auto requireAlignedScoreLine = [&](const Image& image, Tick tick, Colour ruler, Colour score) {
+        const auto x = timeline.getX() + timeline.xFor(tick);
+        require(image.getPixelAt(x, timeline.getY() + 22) == ruler, "ruler line at the shared tick position");
+        const auto top = timeline.getY() + timeline.globalHeight() + 80;
+        int alignedPixels = 0;
+        for (int y = top; y < top + 50; ++y)
+            if (image.getPixelAt(x, y) == score && image.getPixelAt(x + 1, y) == ui::paper)
+                ++alignedPixels;
+        require(alignedPixels >= 6, "score line aligns with the ruler line at the shared tick position");
+    };
     for (std::size_t i = 0; i < tabs.size(); ++i) {
         tabs[i].onClick();
         require(tabs[i].getToggleState() && session().selection == before.selection && currentTick() == before.playhead,
@@ -2099,13 +2226,76 @@ void Workspace::verifyInterface(const juce::File& artifacts)
             require(render.getPixelAt(timeline.getX() + 17, y) == ui::laneColour(lane),
                     "all four conductor lanes are painted in every view");
         }
+        const auto video = timeline.videoLaneBounds();
+        require(!video.isEmpty() && video.getRight() == timeline.getWidth()
+                && timeline.getY() + video.getBottom() <= inspectorViewport.getY(),
+                "video lane is pinned above the inspector in every view");
+        const auto videoHeader = Point<float>(12, static_cast<float>(video.getCentreY()));
+        timeline.mouseDown(dragMouse(videoHeader, videoHeader, 1, false));
+        require(session().selection.kind == SelectionKind::picture && picturePreview.isVisible(),
+                "video lane opens picture controls in every view");
+        require(getIndexOfChildComponent(&picturePreview) > getIndexOfChildComponent(&timeline)
+                    && getIndexOfChildComponent(&sourceCode) > getIndexOfChildComponent(&timeline),
+                "picture preview and source timecode are layered above the full-width timeline");
+        if (view == Timeline::View::score) {
+            for (const auto tick : {Tick{0}, 4 * quarter, 7 * quarter})
+                requireAlignedScoreLine(render, tick, ui::line, ui::scoreInk);
+            const auto tempo = Point<float>(static_cast<float>(timeline.xFor(0) + 6),
+                                            static_cast<float>(timeline.laneBounds(Lane::tempo).getCentreY()));
+            timeline.mouseDown(dragMouse(tempo, tempo, 1, false));
+            const auto* selectedEvent = session().event(session().selection.id);
+            require(session().selection.kind == SelectionKind::conductor && selectedEvent && selectedEvent->lane == Lane::tempo,
+                    "the compact score drawer selects the conductor lane it paints");
+        }
+        chooseSelection(before.selection);
         if (artifacts != File{}) {
-            const auto imageFile = artifacts.getChildFile(names[i] + ".png");
-            require(!imageFile.exists() || imageFile.deleteFile(), "replace previous acceptance screenshot");
-            FileOutputStream stream(imageFile);
-            require(stream.openedOk() && PNGImageFormat().writeImageToStream(render, stream), "write view screenshot");
+            capture(names[i], render);
+            const auto normal = getBounds();
+            setSize(960, 650);
+            if (view == Timeline::View::arrange)
+                timeline.revealTrack(session().selectedTrack());
+            capture(names[i] + "-compact", createComponentSnapshot(getLocalBounds()));
+            setBounds(normal);
         }
     }
+
+    changeView(Timeline::View::score);
+    seek(0, true);
+    timeline.zoom(1.32);
+    const auto zoomed = createComponentSnapshot(getLocalBounds());
+    requireAlignedScoreLine(zoomed, 0, ui::accent, ui::accent);
+    requireAlignedScoreLine(zoomed, 7 * quarter, ui::line, ui::scoreInk);
+    playButton.onClick();
+    require(transport.isPlaying(), "start playback in Score");
+    auto later = clock.read();
+    later.wallSeconds += timing.secondsAt(25 * quarter);
+    const auto playingTime = transport.update(later);
+    displayPosition(playingTime, transport.isPlaying());
+    require(timeline.xFor(0) < 0, "score playback follows into a later section of the cue");
+    const auto following = createComponentSnapshot(getLocalBounds());
+    const auto playingTick = timing.tickAt(playingTime);
+    requireAlignedScoreLine(following, playingTick, ui::accent, ui::accent);
+    requireAlignedScoreLine(following, timing.nextBar(playingTick), ui::line, ui::scoreInk);
+    if (artifacts != File{})
+        capture("score-playback-follow", following);
+    playButton.onClick();
+    timeline.zoom(1.0 / 1.32);
+    seek(before.playhead, true);
+
+    inspectorButton.onClick();
+    require(!inspectorViewport.isVisible() && !picturePreview.isVisible(), "inspector toggle hides the dock");
+    inspectorButton.onClick();
+    require(inspectorViewport.isVisible(), "inspector toggle restores the dock");
+    auto* globalTracks = dynamic_cast<TextButton*>(timeline.findChildWithID("global-tracks"));
+    require(globalTracks != nullptr, "find the global tracks drawer control");
+    const auto expandedHeight = timeline.globalHeight();
+    globalTracks->onClick();
+    require(timeline.videoLaneBounds().isEmpty() && timeline.globalHeight() < expandedHeight
+                && currentTick() == before.playhead && session().selection == before.selection,
+            "collapse the global tracks without moving the playhead or changing selection");
+    globalTracks->onClick();
+    require(timeline.globalHeight() == expandedHeight && !timeline.videoLaneBounds().isEmpty(),
+            "restore pinned global tracks");
 
     const auto first = templates.folder().getChildFile("Chamber.orchestra");
     const auto second = templates.folder().getChildFile("Studio.orchestra");

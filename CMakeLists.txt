@@ -21,7 +21,7 @@ juce_add_gui_app(session_daw
 )
 target_sources(session_daw PRIVATE src/main.cpp src/Project.cpp src/Workspace.cpp src/Timeline.cpp
     src/NoteEditor.cpp src/Playback.cpp src/Instruments.cpp src/SlotEditor.cpp
-    src/PictureMedia.cpp src/SyncEditor.cpp src/WorkspacePicture.cpp)
+    src/PictureMedia.cpp src/SyncEditor.cpp src/WorkspacePicture.cpp src/WorkspaceViews.cpp)
 target_compile_definitions(session_daw PRIVATE
     SESSION_DAW_VERSION="${PROJECT_VERSION}"
     JUCE_WEB_BROWSER=0

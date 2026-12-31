@@ -54,9 +54,13 @@ private:
     struct Inspector;
     class Theme;
     class PatchWindow;
+    class InspectorViewport final : public juce::Viewport {
+        void paint(juce::Graphics&) override;
+    };
 
     void timerCallback() override;
     void buildInspector();
+    void updateInspectorVisibility();
     void buildNoteInspector(Inspector&, const Region&);
     void refresh();
     void status(const juce::String&, bool error = false);
@@ -85,6 +89,7 @@ private:
     void seekSeconds(double, bool follow = false);
     void seekEvent(const Event&, bool follow = true);
     void displayPosition(double, bool follow, bool discontinuity = false);
+    void updateReadouts(double, Tick);
     void setPlaybackPosition(double, bool playing);
     void importPicture(bool relink = false);
     void inspectPicture(const juce::File&, bool relink);
@@ -154,6 +159,7 @@ private:
     juce::String clockError;
     bool audioEnabled{};
     bool hadAudio{};
+    bool inspectorOpen{true};
     double nextLookahead{}, startDeadline{};
     std::uint64_t cueGeneration{};
     std::unique_ptr<juce::FileChooser> chooser;
@@ -161,21 +167,22 @@ private:
     std::unique_ptr<SlotEditor> slots;
     std::unique_ptr<PatchWindow> patchEditor;
     juce::Component::SafePointer<juce::DialogWindow> syncWindow;
-    juce::Viewport inspectorViewport;
+    InspectorViewport inspectorViewport;
     juce::TooltipWindow tooltips{this, 600};
 
     juce::TextButton newButton{"New"}, openButton{"Open"}, saveButton{"Save"},
         templatesButton{"Templates"}, resourcesButton{"Resources"}, playButton{"Play"},
-        startButton{"|<"}, previousButton{"< Marker"}, nextButton{"Marker >"},
+        startButton{"|<"}, stopButton{"Stop"}, loopButton{"Loop"}, previousButton{"< Marker"}, nextButton{"Marker >"},
         locateButton{"1.1"}, undoButton{"Undo"}, redoButton{"Redo"},
         addTrackButton{"+ Instrument"}, addRegionButton{"+ Region"}, addEventButton{"+ Event"},
         itemsButton{"Navigate"}, noteButton{"Notes"}, articulationButton{"Articulation"},
         slotButton{"Slots"}, zoomOutButton{"-"}, zoomInButton{"+"};
-    juce::TextButton syncButton{"Sync Points"}, frameBack{"<"}, frameForward{">"}, sourceCode{"--:--:--:--"};
+    juce::TextButton syncButton{"Sync Points"}, inspectorButton{"Inspector"},
+        frameBack{"<"}, frameForward{">"}, sourceCode{"--:--:--:--"};
     juce::Slider pictureScrubber{juce::Slider::LinearHorizontal, juce::Slider::NoTextBox};
     std::array<juce::TextButton, 4> tabs{juce::TextButton{"Arrange"}, juce::TextButton{"Edit"},
                                          juce::TextButton{"Score"}, juce::TextButton{"Space"}};
-    juce::Label nameLabel, timeLabel, clockLabel, statusLabel;
+    juce::Label nameLabel, readouts, clockLabel, statusLabel;
 };
 
 } // namespace daw

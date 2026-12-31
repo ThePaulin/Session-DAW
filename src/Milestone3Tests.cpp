@@ -343,6 +343,11 @@ void Workspace::verifyMilestone3(const File& clips, const File& instrument, cons
         waitFrame(*requestedFrame);
 
         edit("Set test loop", [](Session& cue) { cue.picture->loop = FrameLoop{20, 29, true}; });
+        check(loopButton.isEnabled() && loopButton.getToggleState(), "transport shows the active picture loop");
+        loopButton.onClick();
+        check(!session().picture->loop->enabled && !loopButton.getToggleState(), "transport can disable the picture loop");
+        loopButton.onClick();
+        check(session().picture->loop->enabled && loopButton.getToggleState(), "transport can restore the picture loop");
         const auto loop = session().picture->playbackLoop();
         seekFrame(26);
         waitFrame(26);
@@ -479,10 +484,12 @@ void Workspace::verifyMilestone3(const File& clips, const File& instrument, cons
     inspectPicture(renamed, true);
     check(waitUntil([&] { return pictureSource != nullptr; }), "relink moved picture");
     waitFrame(53);
+    check(waitUntil([&] { return picturePreview.publishedThumbnails >= 2; }), "decode source-frame thumbnails after relink");
     check(session().picture->offset == 12 && session().picture->startTimecode == "01:00:00:00", "relink preserves placement and source labels");
     verifyAudioFit(instrument, clips, *session().picture);
 
     if (artifacts != File{}) {
+        check(waitUntil([&] { return picturePreview.publishedThumbnails == 8; }), "capture the complete filmstrip");
         check(artifacts.createDirectory().wasOk(), "create picture acceptance artifact folder");
         auto capture = [&](Component& component, String name) {
             const auto png = artifacts.getChildFile(name);

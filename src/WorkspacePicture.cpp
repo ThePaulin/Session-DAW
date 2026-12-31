@@ -212,7 +212,7 @@ void Workspace::showSync()
     }
     const SafePointer<Workspace> safe(this);
     DialogWindow::LaunchOptions window;
-    window.dialogTitle = "Sync Points";
+    window.dialogTitle = "Sync Point Calculator";
     window.dialogBackgroundColour = ui::panel;
     window.componentToCentreAround = this;
     window.useNativeTitleBar = true;

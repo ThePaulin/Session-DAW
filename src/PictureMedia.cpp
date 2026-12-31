@@ -36,6 +36,8 @@ constexpr auto pixelFormat = "bgra";
 #endif
 constexpr Frame batchSize = 10, reserveFrames = 5;
 constexpr std::size_t cacheSize = 28;
+constexpr Frame maxThumbnails = 8;
+constexpr int thumbnailWidth = 96, thumbnailHeight = 54;
 
 StringArray command()
 {
@@ -303,9 +305,11 @@ struct PicturePreview::Worker {
     std::optional<Probe> probe;
     std::optional<Frame> desired;
     std::deque<Decoded> cache;
+    std::vector<PictureThumbnail> thumbnails;
+    Frame thumbnailIndex{};
     std::optional<Frame> failed;
     String error;
-    bool playing{}, dirty{}, inspecting{}, closing{};
+    bool playing{}, dirty{}, inspecting{}, makingThumbnail{}, closing{};
     std::atomic_bool cancelTask{};
     std::thread thread;
 
@@ -313,6 +317,19 @@ struct PicturePreview::Worker {
     {
         const auto item = std::ranges::find(cache, index, &Decoded::frame);
         return item == cache.end() ? nullptr : &*item;
+    }
+
+    std::optional<Frame> nextPreview() const
+    {
+        if (!desired || failed == desired)
+            return {};
+        auto first = *desired;
+        if (playing)
+            while (first < source->picture.frames && first <= *desired + reserveFrames && lookup(first))
+                ++first;
+        if (first >= source->picture.frames || first == failed || first > *desired + reserveFrames || lookup(first))
+            return {};
+        return first;
     }
 
     void work()
@@ -345,30 +362,51 @@ struct PicturePreview::Worker {
                 dirty = true;
                 continue;
             }
-            if (!source || !desired || failed == desired)
+            if (!source)
                 continue;
-            auto first = *desired;
-            if (playing)
-                while (first < source->picture.frames && first <= *desired + reserveFrames && lookup(first))
-                    ++first;
-            if (first >= source->picture.frames || first == failed || (first != *desired && first > *desired + reserveFrames)
-                || lookup(first))
+            const auto preview = nextPreview();
+            const auto total = std::min(source->picture.frames, maxThumbnails);
+            // Fill the filmstrip between preview requests, one bounded sample at a time.
+            const bool thumbnail = !preview && !playing && thumbnailIndex < total;
+            if (!preview && !thumbnail)
                 continue;
+            const auto first = preview ? *preview : source->picture.frames * (2 * thumbnailIndex + 1) / (2 * total);
             const auto count = std::min(playing ? batchSize : Frame{1}, source->picture.frames - first);
             auto clip = source;
+            makingThumbnail = thumbnail;
+            Image sampled;
+            if (thumbnail)
+                if (const auto* cached = lookup(first))
+                    sampled = cached->image;
             lock.unlock();
             std::vector<Decoded> decoded;
 #if JUCE_MAC
             std::vector<Image> nativeFrames;
-            if (nativeDecoder.decode(clip, first, count, nativeFrames, cancelTask))
+            if (!sampled.isValid() && nativeDecoder.decode(clip, first, count, nativeFrames, cancelTask))
                 for (auto& frame : nativeFrames)
                     decoded.push_back({first + static_cast<Frame>(decoded.size()), std::move(frame), true});
 #endif
-            const auto result = decoded.empty() && !cancelTask.load()
+            const auto result = !sampled.isValid() && decoded.empty() && !cancelTask.load()
                 ? decode(*clip, first, count, decoded, &cancelTask) : Result::ok();
+            if (thumbnail) {
+                if (!sampled.isValid() && !decoded.empty())
+                    sampled = decoded.front().image;
+                if (sampled.isValid())
+                    sampled = sampled.rescaled(thumbnailWidth, thumbnailHeight);
+            }
             lock.lock();
+            makingThumbnail = false;
             if (closing || cancelTask.load() || source != clip)
                 continue;
+            if (thumbnail) {
+                ++thumbnailIndex;
+                if (sampled.isValid()) {
+                    thumbnails.push_back({first, std::move(sampled)});
+                    owner.triggerAsyncUpdate();
+                }
+                dirty = true;
+                continue;
+            }
             if (result.failed()) {
                 failed = first;
                 error = result.getErrorMessage();
@@ -382,6 +420,8 @@ struct PicturePreview::Worker {
                 }
             }
             owner.triggerAsyncUpdate();
+            if (!playing)
+                dirty = true;
         }
     }
 };
@@ -409,21 +449,28 @@ void PicturePreview::inspect(const File& file, ProbeCallback callback)
 
 void PicturePreview::setSource(std::shared_ptr<const PictureSource> source)
 {
-    std::lock_guard lock(worker->mutex);
-    if (worker->source == source)
-        return;
-    worker->source = std::move(source);
-    worker->cache.clear();
-    worker->error.clear();
-    worker->failed.reset();
-    worker->desired.reset();
-    if (!worker->inspecting)
-        worker->cancelTask.store(true);
+    {
+        std::lock_guard lock(worker->mutex);
+        if (worker->source == source)
+            return;
+        worker->source = std::move(source);
+        worker->cache.clear();
+        worker->thumbnails.clear();
+        worker->thumbnailIndex = 0;
+        worker->error.clear();
+        worker->failed.reset();
+        worker->desired.reset();
+        if (!worker->inspecting)
+            worker->cancelTask.store(true);
+    }
     wantedFrame.reset();
     presentedFrame.reset();
     image = {};
     nativeFrame = false;
     error.clear();
+    publishedThumbnails = 0;
+    if (thumbnailsChanged)
+        thumbnailsChanged({});
     repaint();
 }
 
@@ -431,6 +478,8 @@ void PicturePreview::showFrame(std::optional<Frame> frame, bool playing, bool di
 {
     {
         std::lock_guard lock(worker->mutex);
+        if (worker->makingThumbnail && (frame != worker->desired || playing))
+            worker->cancelTask.store(true);
         if (discontinuity && worker->desired != frame && worker->source) {
             // Completed frames from this clip remain reusable. An in-flight batch
             // for a previous seek is cancelled before it can display anything.
@@ -457,16 +506,25 @@ void PicturePreview::showFrame(std::optional<Frame> frame, bool playing, bool di
 
 void PicturePreview::handleAsyncUpdate()
 {
-    std::lock_guard lock(worker->mutex);
-    error = wantedFrame == worker->failed ? worker->error : String{};
-    if (wantedFrame)
-        if (const auto* next = worker->lookup(*wantedFrame)) {
-            image = next->image;
-            nativeFrame = next->native;
-            if (presentedFrame != wantedFrame)
-                presentedAt = std::chrono::steady_clock::now();
-            presentedFrame = wantedFrame;
+    std::vector<PictureThumbnail> updated;
+    {
+        std::lock_guard lock(worker->mutex);
+        error = wantedFrame == worker->failed ? worker->error : String{};
+        if (wantedFrame)
+            if (const auto* next = worker->lookup(*wantedFrame)) {
+                image = next->image;
+                nativeFrame = next->native;
+                if (presentedFrame != wantedFrame)
+                    presentedAt = std::chrono::steady_clock::now();
+                presentedFrame = wantedFrame;
+            }
+        if (publishedThumbnails != worker->thumbnails.size()) {
+            publishedThumbnails = worker->thumbnails.size();
+            updated = worker->thumbnails;
         }
+    }
+    if (!updated.empty() && thumbnailsChanged)
+        thumbnailsChanged(updated);
     repaint();
 }
 
@@ -478,7 +536,7 @@ void PicturePreview::setMessage(String text)
 
 void PicturePreview::paint(Graphics& g)
 {
-    g.fillAll(Colour(0xff0b0f15));
+    g.fillAll(ui::background);
     if (image.isValid()) {
         g.drawImageWithin(image, 0, 0, getWidth(), getHeight(), RectanglePlacement::centred);
     } else {

@@ -126,7 +126,9 @@ void Workspace::verifyMilestone2(const File& fixture, const File& artifacts, boo
     const auto root = scratch.getFile();
     check(root.createDirectory().wasOk(), "create acceptance workspace");
     const auto description = scanFixture(fixture, root);
-    const auto track = session().tracks[15].id;
+    const auto violin = std::ranges::find(session().tracks, std::string{"Violin I"}, &Track::name);
+    check(violin != session().tracks.end(), "factory orchestra includes Violin I");
+    const auto track = violin->id;
     const Route sustain{track, Articulation::sustain}, staccato{track, Articulation::staccato},
                 pizzicato{track, Articulation::pizzicato}, missing{track, Articulation::tremolo};
     auto drain = [&] {

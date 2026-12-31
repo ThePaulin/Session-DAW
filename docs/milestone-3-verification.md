@@ -46,3 +46,15 @@ Each seek was measured from the desktop transport command to preview delivery wi
 | 25 | 25.1 ms | 55.1 ms |
 | 24000/1001 | 25.3 ms | 57.0 ms |
 | 30000/1001 drop-frame | 25.1 ms | 55.0 ms |
+
+## Design refresh verification
+
+The macOS Debug build passed all four native acceptance tests. The desktop checks verified that switching views preserves selection and position, all five global tracks are pinned, the drawer and inspector can collapse and reopen, and the picture preview and source timecode stay above the timeline. The picture fixture verified that the transport can switch the saved loop range off and back on and that relinking generates filmstrip thumbnails. Windows validation of this design refresh is pending.
+
+The fixture captures in `build/design-review` were reviewed against the four reference views at 1280 × 800 and 960 × 650. The **Gate Cue** fixture shows the shared shell, conductor edits, the linked Edit panes, the staff layout preview, and the Space roster. The **Articulations** fixture shows selected notes, routing, and controller data in Edit. The **Sync Cue** fixture shows the sampled filmstrip, source timecode, picture preview, and calculator. Use `--verify-milestone-1 --artifacts <directory>` for the four shared views and the fixture commands described above for the detailed captures.
+
+The current score and stage reflect the live track roster. The notation palette, engraving and printing follow Milestone 5. Room sound, editable stage placement and mixing follow Milestone 6. Other visual and interaction differences are listed in the [design baseline](milestones.md#design-baseline-after-milestone-3).
+
+The Score layout gives the cream page more room with a narrower roster and inspector, a shorter toolbar, and denser pinned global tracks. The [Score reference](score.png) guides the three-column layout. The current side panels show the live roster and selection inspector. The updated **Gate Cue** captures in `build/score-layout-review` show 39% more visible paper area at 960 × 650 and 29% more at 1280 × 800. The macOS Debug acceptance suite passed all four checks, including selecting a tempo event in the shorter Score drawer.
+
+The Score and Global Tracks use the same horizontal positions for each measure and the playhead. The **Gate Cue** desktop check compares rendered columns at measure 1 and across the 4/4 to 3/4 change, then repeats the alignment check after zooming in and advancing playback far enough to scroll the view. The `--verify-milestone-1 --artifacts <directory>` run includes `score-playback-follow.png`.

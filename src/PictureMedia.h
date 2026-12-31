@@ -17,6 +17,11 @@ struct PictureSource {
     std::int64_t reorderLead{};
 };
 
+struct PictureThumbnail {
+    Frame frame{};
+    juce::Image image;
+};
+
 juce::Result probePicture(const juce::File&, PictureSource&, const std::atomic_bool* cancel = nullptr);
 juce::String ffmpegExecutable();
 
@@ -30,6 +35,7 @@ public:
     void showFrame(std::optional<Frame>, bool playing, bool discontinuity = false);
     void paint(juce::Graphics&) override;
     void setMessage(juce::String);
+    std::function<void(const std::vector<PictureThumbnail>&)> thumbnailsChanged;
 
     std::optional<Frame> shownFrame() const { return presentedFrame; }
     const juce::Image& shownImage() const { return image; }
@@ -38,6 +44,9 @@ public:
     const juce::String& failure() const { return error; }
 
 private:
+#if SESSION_DAW_TESTS
+    friend class Workspace;
+#endif
     void handleAsyncUpdate() override;
     struct Worker;
     std::unique_ptr<Worker> worker;
@@ -45,6 +54,7 @@ private:
     juce::Image image;
     std::chrono::steady_clock::time_point presentedAt;
     bool nativeFrame{};
+    std::size_t publishedThumbnails{};
     juce::String message{"Import a picture to start."}, error;
 };
 

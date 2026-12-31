@@ -222,6 +222,8 @@ Session factoryOrchestra()
     add("Brass", "Tuba", "Tba.", "Bass", 0, 26, 65);
     add("Percussion", "Timpani", "Timp.", "Bass", 0, 40, 60);
     add("Percussion", "Percussion", "Perc.", "Percussion", 0, 0, 127, TrackKind::unpitched);
+    add("Keyboards / Harp", "Harp", "Hp.", "Grand Staff", 0, 23, 103);
+    add("Keyboards / Harp", "Celesta", "Cel.", "Grand Staff", 12, 48, 108);
     add("Strings", "Violin I", "Vln. I", "Treble", 0, 55, 103);
     add("Strings", "Violin II", "Vln. II", "Treble", 0, 55, 103);
     add("Strings", "Violas", "Vla.", "Alto", 0, 48, 91);
