@@ -62,10 +62,12 @@ jobs:
           msystem: UCRT64
           install: >-
             curl
+            diffutils
             make
             xz
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-pkgconf
 
       - name: Build the pinned Windows FFmpeg runtime
         if: runner.os == 'Windows'

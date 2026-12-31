@@ -8,7 +8,7 @@ Use CMake 3.25 or later. On macOS, use Xcode and run the FFmpeg build from a ter
 
 ```sh
 # Windows UCRT64 shell only
-pacman -S --needed curl make xz mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-nasm
+pacman -S --needed curl diffutils make xz mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-pkgconf
 ```
 
 Run the FFmpeg build from the repository root in a macOS terminal or the Windows UCRT64 shell.

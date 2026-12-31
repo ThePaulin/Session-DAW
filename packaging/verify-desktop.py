@@ -47,7 +47,7 @@ def verify(app, fixture_ffmpeg):
     env = os.environ.copy()
     env.pop("SESSION_DAW_FFMPEG", None)
     # Restrict executable lookup to system tools. The app must use its own helper.
-    env["PATH"] = str(Path(env["SystemRoot"]) / "System32") if sys.platform == "win32" else "/usr/bin:/bin"
+    env["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32") if sys.platform == "win32" else "/usr/bin:/bin"
     build = run([str(runtime), "-version"], env=env)
     license_text = run([str(runtime), "-L"], env=env)
     if not build.startswith(f"ffmpeg version {version}-session-daw ") or "Lesser General Public" not in license_text:
