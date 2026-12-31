@@ -1,0 +1,339 @@
+#include "Project.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <limits>
+#include <stdexcept>
+
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
+
+namespace daw {
+namespace {
+
+using juce::Array;
+using juce::File;
+using juce::Identifier;
+using juce::Result;
+using juce::String;
+using juce::var;
+constexpr int fileVersion = 1;
+
+var object(std::initializer_list<std::pair<Identifier, var>> fields)
+{
+    auto result = std::make_unique<juce::DynamicObject>();
+    for (const auto& [name, value] : fields)
+        result->setProperty(name, value);
+    return var(result.release());
+}
+
+var number(std::int64_t value) { return var(static_cast<juce::int64>(value)); }
+
+class Fields {
+public:
+    explicit Fields(const var& value)
+    {
+        data = value.getDynamicObject();
+        if (!data)
+            throw std::runtime_error("Expected a document object.");
+    }
+
+    std::int64_t integer(const Identifier& key) const
+    {
+        const auto& value = data->getProperty(key);
+        if (!value.isInt() && !value.isInt64())
+            fail(key);
+        return static_cast<juce::int64>(value);
+    }
+
+    int small(const Identifier& key) const
+    {
+        const auto value = integer(key);
+        if (value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max())
+            fail(key);
+        return static_cast<int>(value);
+    }
+
+    double decimal(const Identifier& key) const
+    {
+        const auto& value = data->getProperty(key);
+        if (!value.isDouble() && !value.isInt() && !value.isInt64())
+            fail(key);
+        return static_cast<double>(value);
+    }
+
+    String string(const Identifier& key) const
+    {
+        const auto& value = data->getProperty(key);
+        if (!value.isString())
+            fail(key);
+        return value.toString();
+    }
+
+    std::string text(const Identifier& key) const { return string(key).toStdString(); }
+
+    const Array<var>& array(const Identifier& key) const
+    {
+        const auto* value = data->getProperty(key).getArray();
+        if (!value)
+            fail(key);
+        return *value;
+    }
+
+    Fields child(const Identifier& key) const { return Fields(data->getProperty(key)); }
+
+private:
+    [[noreturn]] static void fail(const Identifier& key)
+    {
+        throw std::runtime_error("Invalid or missing field '" + key.toString().toStdString() + "'.");
+    }
+    const juce::DynamicObject* data{};
+};
+
+bool windowsAbsolutePath(const String& path)
+{
+    return path.startsWith("\\\\") || (juce::CharacterFunctions::isLetter(path[0]) && path[1] == ':'
+        && (path[2] == '\\' || path[2] == '/'));
+}
+
+String kindName(DocumentKind kind) { return kind == DocumentKind::project ? "project" : "orchestra"; }
+
+Result atomicWrite(const File& file, const String& contents)
+{
+    if (file == File{} || file.isDirectory())
+        return Result::fail("Choose a file to save.");
+    const auto temporary = file.getSiblingFile(".session-daw-" + juce::Uuid().toString() + ".tmp");
+    juce::TemporaryFile cleanup(file, temporary);
+    {
+        juce::FileOutputStream stream(temporary);
+        if (stream.getStatus().failed())
+            return stream.getStatus();
+        if (!stream.writeText(contents + "\n", false, false, "\n"))
+            return Result::fail("Could not write " + file.getFileName() + ".");
+        stream.flush();
+        if (stream.getStatus().failed())
+            return stream.getStatus();
+    }
+#if JUCE_WINDOWS
+    const bool replaced = MoveFileExW(temporary.getFullPathName().toWideCharPointer(),
+                                      file.getFullPathName().toWideCharPointer(),
+                                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    const bool replaced = std::rename(temporary.getFullPathName().toRawUTF8(),
+                                      file.getFullPathName().toRawUTF8()) == 0;
+#endif
+    return replaced ? Result::ok() : Result::fail("Could not replace " + file.getFullPathName() + ".");
+}
+
+Result readJson(const File& file, var& value)
+{
+    juce::FileInputStream stream(file);
+    if (!stream.openedOk())
+        return stream.getStatus();
+    return juce::JSON::parse(stream.readEntireStreamAsString(), value);
+}
+
+var encode(const Session& session, DocumentKind kind)
+{
+    Array<var> tracks, regions, events, resources;
+    for (const auto& track : session.tracks)
+        tracks.add(object({{"id", number(track.id)}, {"name", asText(track.name)},
+                           {"shortName", asText(track.shortName)}, {"section", asText(track.section)},
+                           {"kind", static_cast<int>(track.kind)}, {"clef", asText(track.clef)},
+                           {"transposition", track.transposition}, {"low", track.low}, {"high", track.high}}));
+    for (const auto& region : session.regions)
+        regions.add(object({{"id", number(region.id)}, {"track", number(region.track)},
+                            {"name", asText(region.name)}, {"start", number(region.start)},
+                            {"length", number(region.length)}}));
+    for (const auto& event : session.events)
+        events.add(object({{"id", number(event.id)}, {"lane", static_cast<int>(event.lane)},
+                           {"tick", number(event.tick)}, {"bpm", event.bpm},
+                           {"numerator", event.numerator}, {"denominator", event.denominator},
+                           {"text", asText(event.text)}}));
+    for (const auto& item : session.resources)
+        resources.add(object({{"id", number(item.id)}, {"track", number(item.track)},
+                              {"kind", static_cast<int>(item.kind)}, {"name", asText(item.name)},
+                              {"identity", asText(item.identity)}, {"path", asText(item.path)},
+                              {"opaqueState", asText(item.opaqueState)}}));
+    return object({{"format", "Session DAW"}, {"kind", kindName(kind)}, {"version", fileVersion},
+                   {"nextId", number(session.nextId)}, {"tracks", var(tracks)}, {"regions", var(regions)},
+                   {"events", var(events)}, {"resources", var(resources)}, {"playhead", number(session.playhead)},
+                   {"selection", object({{"kind", static_cast<int>(session.selection.kind)},
+                                         {"id", number(session.selection.id)}})}});
+}
+
+Session decode(const var& json, const File& file, DocumentKind kind)
+{
+    const Fields root(json);
+    if (root.string("format") != "Session DAW" || root.string("kind") != kindName(kind))
+        throw std::runtime_error("This file is not a Session DAW " + kindName(kind).toStdString() + ".");
+    if (root.integer("version") != fileVersion)
+        throw std::runtime_error("This file uses an unsupported Session DAW version.");
+
+    Session session;
+    session.nextId = root.integer("nextId");
+    session.playhead = root.integer("playhead");
+    const auto selection = root.child("selection");
+    session.selection = {static_cast<SelectionKind>(selection.small("kind")), selection.integer("id")};
+    for (const auto& value : root.array("tracks")) {
+        const Fields fields(value);
+        session.tracks.push_back({fields.integer("id"), fields.text("name"), fields.text("shortName"),
+                                  fields.text("section"), static_cast<TrackKind>(fields.small("kind")),
+                                  fields.text("clef"), fields.small("transposition"),
+                                  fields.small("low"), fields.small("high")});
+    }
+    for (const auto& value : root.array("regions")) {
+        const Fields fields(value);
+        session.regions.push_back({fields.integer("id"), fields.integer("track"), fields.text("name"),
+                                   fields.integer("start"), fields.integer("length")});
+    }
+    for (const auto& value : root.array("events")) {
+        const Fields fields(value);
+        session.events.push_back({fields.integer("id"), static_cast<Lane>(fields.small("lane")),
+                                  fields.integer("tick"), fields.decimal("bpm"), fields.small("numerator"),
+                                  fields.small("denominator"), fields.text("text")});
+    }
+    for (const auto& value : root.array("resources")) {
+        const Fields fields(value);
+        auto path = fields.string("path");
+        if (path.isNotEmpty() && !isAbsoluteResourcePath(path))
+            path = file.getParentDirectory().getChildFile(path).getFullPathName();
+        session.resources.push_back({fields.integer("id"), fields.integer("track"),
+                                     static_cast<ResourceKind>(fields.small("kind")), fields.text("name"),
+                                     fields.text("identity"), path.toStdString(), fields.text("opaqueState")});
+    }
+    session.sortEvents();
+    if (const auto error = session.validate(); !error.empty())
+        throw std::runtime_error(error);
+    return session;
+}
+
+TemplateChoice factoryChoice() { return {"Factory Orchestra", {}}; }
+
+} // namespace
+
+String asText(const std::string& text) { return String::fromUTF8(text.data(), static_cast<int>(text.size())); }
+
+Result writeDocument(const File& file, const Session& session, DocumentKind kind)
+{
+    if (const auto error = session.validate(); !error.empty())
+        return Result::fail(asText(error));
+    auto format = juce::JSON::FormatOptions{}.withMaxDecimalPlaces(17);
+    return atomicWrite(file, juce::JSON::toString(encode(session, kind), format));
+}
+
+Result readDocument(const File& file, Session& destination, DocumentKind kind)
+{
+    var json;
+    if (auto result = readJson(file, json); result.failed())
+        return result;
+    try {
+        destination = decode(json, file, kind);
+        return Result::ok();
+    } catch (const std::exception& problem) {
+        return Result::fail(String::fromUTF8(problem.what()));
+    }
+}
+
+bool isAbsoluteResourcePath(const String& path)
+{
+    return path.startsWithChar('/') || windowsAbsolutePath(path);
+}
+
+File localResourceFile(const Resource& resource)
+{
+    const auto path = asText(resource.path);
+#if JUCE_WINDOWS
+    if (windowsAbsolutePath(path))
+#else
+    if (path.startsWithChar('/'))
+#endif
+        return File(path);
+    return {};
+}
+
+ResourceStatus resourceStatus(const Resource& resource)
+{
+    if (resource.path.empty())
+        return ResourceStatus::unassigned;
+    return localResourceFile(resource).exists() ? ResourceStatus::located : ResourceStatus::missing;
+}
+
+TemplateLibrary::TemplateLibrary(File appData) : root(std::move(appData)) {}
+
+File TemplateLibrary::defaultAppData()
+{
+    return File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("Session DAW");
+}
+
+File TemplateLibrary::folder() const { return root.getChildFile("Templates"); }
+
+std::vector<TemplateChoice> TemplateLibrary::choices() const
+{
+    std::vector<TemplateChoice> list{factoryChoice()};
+    auto files = folder().findChildFiles(File::findFiles | File::ignoreHiddenFiles, false, "*.orchestra");
+    std::sort(files.begin(), files.end(), [](const File& a, const File& b) {
+        return a.getFileName().compareNatural(b.getFileName()) < 0;
+    });
+    for (const auto& file : files)
+        list.push_back({file.getFileNameWithoutExtension(), file});
+    return list;
+}
+
+Result TemplateLibrary::newSession(const TemplateChoice& choice, Session& destination) const
+{
+    if (choice.isFactory()) {
+        destination = factoryOrchestra();
+        return Result::ok();
+    }
+    return readDocument(choice.file, destination, DocumentKind::orchestra);
+}
+
+Result TemplateLibrary::save(const File& file, const Session& session) const
+{
+    if (file.getParentDirectory() != folder() || !file.hasFileExtension("orchestra"))
+        return Result::fail("Save orchestra templates in the Session DAW Templates folder.");
+    if (auto result = folder().createDirectory(); result.failed())
+        return result;
+    return writeDocument(file, orchestraTemplate(session), DocumentKind::orchestra);
+}
+
+TemplateChoice TemplateLibrary::defaultChoice() const
+{
+    var preferences;
+    if (readJson(root.getChildFile("preferences.json"), preferences).wasOk()) {
+        try {
+            const Fields fields(preferences);
+            const auto filename = fields.string("defaultTemplate");
+            if (fields.integer("version") == fileVersion && filename.isNotEmpty())
+                for (const auto& option : choices())
+                    if (!option.isFactory() && option.file.getFileName() == filename)
+                        return option;
+        } catch (const std::runtime_error&) {
+            return factoryChoice();
+        }
+    }
+    return factoryChoice();
+}
+
+Result TemplateLibrary::setDefault(const TemplateChoice& choice) const
+{
+    if (!choice.isFactory()) {
+        if (choice.file.getParentDirectory() != folder() || !choice.file.hasFileExtension("orchestra"))
+            return Result::fail("Choose a template from the Templates folder.");
+        Session candidate;
+        if (auto result = newSession(choice, candidate); result.failed())
+            return result;
+    }
+    if (auto result = root.createDirectory(); result.failed())
+        return result;
+    return atomicWrite(root.getChildFile("preferences.json"), juce::JSON::toString(object({
+        {"version", fileVersion}, {"defaultTemplate", choice.isFactory() ? String{} : choice.file.getFileName()}
+    })));
+}
+
+} // namespace daw

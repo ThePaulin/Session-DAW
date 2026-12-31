@@ -1,0 +1,373 @@
+#include "Session.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <set>
+#include <tuple>
+
+namespace daw {
+namespace {
+
+template<class Item>
+const Item* findId(const std::vector<Item>& items, Id id)
+{
+    auto found = std::ranges::find(items, id, &Item::id);
+    return found == items.end() ? nullptr : &*found;
+}
+
+bool eventOrder(const Event& a, const Event& b)
+{
+    return std::tie(a.tick, a.lane, a.id) < std::tie(b.tick, b.lane, b.id);
+}
+
+bool hasText(const std::string& value)
+{
+    return value.find_first_not_of(" \t\r\n") != std::string::npos;
+}
+
+void addInitialConductor(Session& session)
+{
+    session.events = {{session.allocateId(), Lane::tempo, 0, 120, 4, 4, {}},
+                      {session.allocateId(), Lane::meter, 0, 120, 4, 4, {}},
+                      {session.allocateId(), Lane::key, 0, 120, 4, 4, "C major"}};
+}
+
+} // namespace
+
+const Track* Session::track(Id id) const { return findId(tracks, id); }
+const Region* Session::region(Id id) const { return findId(regions, id); }
+const Event* Session::event(Id id) const { return findId(events, id); }
+const Resource* Session::resource(Id id) const { return findId(resources, id); }
+
+Id Session::selectedTrack() const
+{
+    if (selection.kind == SelectionKind::track)
+        return selection.id;
+    if (selection.kind == SelectionKind::region)
+        if (const auto* item = region(selection.id))
+            return item->track;
+    return 0;
+}
+
+bool Session::contains(Selection item) const
+{
+    switch (item.kind) {
+        case SelectionKind::none: return item.id == 0;
+        case SelectionKind::track: return track(item.id) != nullptr;
+        case SelectionKind::region: return region(item.id) != nullptr;
+        case SelectionKind::conductor: return event(item.id) != nullptr;
+    }
+    return false;
+}
+
+bool isInitial(const Event& event) { return event.tick == 0 && event.lane != Lane::marker; }
+Tick beatLength(int denominator) { return quarter * 4 / denominator; }
+
+void Session::sortEvents() { std::ranges::sort(events, eventOrder); }
+
+std::string Session::validate() const
+{
+    if (nextId < 1 || nextId >= std::numeric_limits<Id>::max() / 2)
+        return "The session ID counter is out of range.";
+    std::set<Id> ids;
+    auto unique = [&](Id id) { return id > 0 && id < nextId && ids.insert(id).second; };
+    for (const auto& item : tracks) {
+        if (!unique(item.id) || !hasText(item.name) || !hasText(item.section) || !hasText(item.clef)
+            || item.kind < TrackKind::pitched || item.kind > TrackKind::staffOnly
+            || item.transposition < -48 || item.transposition > 48
+            || item.low < 0 || item.high > 127 || item.low > item.high)
+            return "A roster track has invalid metadata.";
+    }
+    for (const auto& item : regions) {
+        if (!unique(item.id) || !track(item.track) || !hasText(item.name) || item.start < 0
+            || item.start >= endOfTimeline || item.length <= 0 || item.length > endOfTimeline - item.start)
+            return "A region must have a valid track, position, name and positive length.";
+    }
+    if (!std::ranges::is_sorted(events, eventOrder))
+        return "Conductor events must be sorted by position.";
+    bool initialTempo = false, initialMeter = false, initialKey = false;
+    std::set<std::pair<Tick, Lane>> occupied;
+    Tick meterStart = 0, barLength = 4 * quarter;
+    for (const auto& item : events) {
+        if (!unique(item.id) || item.tick < 0 || item.tick >= endOfTimeline)
+            return "A conductor event has an invalid ID or position.";
+        if (item.lane != Lane::marker && !occupied.emplace(item.tick, item.lane).second)
+            return "This conductor lane already has an event at that position.";
+        switch (item.lane) {
+            case Lane::tempo:
+                if (!std::isfinite(item.bpm) || item.bpm < 10 || item.bpm > 600)
+                    return "Tempo must be between 10 and 600 BPM.";
+                initialTempo |= isInitial(item);
+                break;
+            case Lane::meter:
+                if (item.numerator < 1 || item.numerator > 32 || item.denominator < 1
+                    || item.denominator > 32 || (item.denominator & (item.denominator - 1)) != 0)
+                    return "Use a time signature with 1–32 beats and a power-of-two denominator up to 32.";
+                if ((item.tick - meterStart) % barLength != 0)
+                    return "Time signature changes must start on a bar line. Check later changes too.";
+                meterStart = item.tick;
+                barLength = item.numerator * beatLength(item.denominator);
+                initialMeter |= isInitial(item);
+                break;
+            case Lane::key:
+                initialKey |= isInitial(item);
+                if (std::ranges::find(keySignatures, item.text) == keySignatures.end())
+                    return "Choose a major or minor key signature.";
+                break;
+            case Lane::marker:
+                if (!hasText(item.text))
+                    return "A marker needs a name.";
+                break;
+            default: return "Unknown conductor lane.";
+        }
+    }
+    if (!initialTempo || !initialMeter || !initialKey)
+        return "A session needs a tempo, time signature and key signature at its start.";
+    for (const auto& item : resources) {
+        if (!unique(item.id) || !hasText(item.name) || (item.track != 0 && !track(item.track))
+            || item.kind < ResourceKind::plugin || item.kind > ResourceKind::media)
+            return "An external resource has an invalid name, type or instrument track.";
+    }
+    if (!contains(selection) || playhead < 0 || playhead > endOfTimeline)
+        return "The saved selection or playhead is out of range.";
+    return {};
+}
+
+bool Session::sameContent(const Session& other) const
+{
+    return tracks == other.tracks && regions == other.regions && events == other.events
+        && resources == other.resources;
+}
+
+Session factoryOrchestra()
+{
+    Session session;
+    auto add = [&](const char* section, const char* name, const char* abbreviation,
+                   const char* clef, int transpose, int low, int high,
+                   TrackKind kind = TrackKind::pitched) {
+        session.tracks.push_back({session.allocateId(), name, abbreviation, section,
+                                  kind, clef, transpose, low, high});
+    };
+    add("Woodwinds", "Piccolo", "Picc.", "Treble", 12, 74, 108);
+    add("Woodwinds", "Flutes", "Fl.", "Treble", 0, 60, 96);
+    add("Woodwinds", "Oboes", "Ob.", "Treble", 0, 58, 91);
+    add("Woodwinds", "English Horn", "E. Hn.", "Treble", -7, 52, 81);
+    add("Woodwinds", "Clarinets in B♭", "Cl.", "Treble", -2, 50, 91);
+    add("Woodwinds", "Bass Clarinet", "B. Cl.", "Treble", -14, 34, 77);
+    add("Woodwinds", "Bassoons", "Bsn.", "Bass", 0, 34, 75);
+    add("Woodwinds", "Contrabassoon", "Cbsn.", "Bass", -12, 22, 55);
+    add("Brass", "Horns in F", "Hn.", "Treble", -7, 34, 77);
+    add("Brass", "Trumpets in B♭", "Tpt.", "Treble", -2, 54, 82);
+    add("Brass", "Trombones", "Tbn.", "Bass", 0, 40, 72);
+    add("Brass", "Bass Trombone", "B. Tbn.", "Bass", 0, 34, 65);
+    add("Brass", "Tuba", "Tba.", "Bass", 0, 26, 65);
+    add("Percussion", "Timpani", "Timp.", "Bass", 0, 40, 60);
+    add("Percussion", "Percussion", "Perc.", "Percussion", 0, 0, 127, TrackKind::unpitched);
+    add("Strings", "Violin I", "Vln. I", "Treble", 0, 55, 103);
+    add("Strings", "Violin II", "Vln. II", "Treble", 0, 55, 103);
+    add("Strings", "Violas", "Vla.", "Alto", 0, 48, 91);
+    add("Strings", "Cellos", "Vc.", "Bass", 0, 36, 84);
+    add("Strings", "Double Basses", "Cb.", "Bass", -12, 28, 67);
+    addInitialConductor(session);
+    session.selection = {SelectionKind::track, session.tracks.front().id};
+    return session;
+}
+
+Session orchestraTemplate(const Session& source)
+{
+    Session result;
+    result.tracks = source.tracks;
+    result.nextId = source.nextId;
+    for (const auto& resource : source.resources)
+        if (resource.kind != ResourceKind::media)
+            result.resources.push_back(resource);
+    addInitialConductor(result);
+    if (!result.tracks.empty())
+        result.selection = {SelectionKind::track, result.tracks.front().id};
+    return result;
+}
+
+History::History(Session initial) : current(std::move(initial)) {}
+
+std::string History::edit(const std::string& label, const std::function<void(Session&)>& change)
+{
+    auto proposed = current;
+    change(proposed);
+    proposed.sortEvents();
+    if (!proposed.contains(proposed.selection))
+        proposed.selection = {};
+    auto error = proposed.validate();
+    if (!error.empty())
+        return error;
+    if (proposed.sameContent(current)) {
+        current.selection = proposed.selection;
+        return {};
+    }
+    if (past.size() == 128)
+        past.erase(past.begin());
+    past.push_back({label, current, proposed});
+    current = std::move(proposed);
+    future.clear();
+    return {};
+}
+
+void History::select(Selection item)
+{
+    if (current.contains(item))
+        current.selection = item;
+}
+
+void History::replace(Session replacement)
+{
+    current = std::move(replacement);
+    past.clear();
+    future.clear();
+}
+
+bool History::undo()
+{
+    if (past.empty())
+        return false;
+    current = past.back().before;
+    future.push_back(std::move(past.back()));
+    past.pop_back();
+    return true;
+}
+
+bool History::redo()
+{
+    if (future.empty())
+        return false;
+    current = future.back().after;
+    past.push_back(std::move(future.back()));
+    future.pop_back();
+    return true;
+}
+
+std::string History::undoLabel() const { return past.empty() ? std::string{} : past.back().label; }
+std::string History::redoLabel() const { return future.empty() ? std::string{} : future.back().label; }
+
+TimeMap::TimeMap(const Session& session)
+{
+    for (const auto& event : session.events) {
+        if (event.lane == Lane::tempo) {
+            double elapsed = 0;
+            if (!tempos.empty()) {
+                const auto& prev = tempos.back();
+                elapsed = prev.seconds + static_cast<double>(event.tick - prev.tick) / quarter * 60.0 / prev.bpm;
+            }
+            tempos.push_back({event.tick, elapsed, event.bpm});
+        }
+        if (event.lane == Lane::meter) {
+            int bar = 1;
+            if (!meters.empty()) {
+                const auto& prev = meters.back();
+                bar += prev.bar - 1 + static_cast<int>((event.tick - prev.tick) / (prev.beat * prev.numerator));
+            }
+            meters.push_back({event.tick, bar, event.numerator, beatLength(event.denominator)});
+        }
+    }
+}
+
+double TimeMap::secondsAt(Tick tick) const
+{
+    tick = std::clamp<Tick>(tick, 0, endOfTimeline);
+    const auto& tempo = *std::prev(std::ranges::upper_bound(tempos, tick, {}, &Tempo::tick));
+    return tempo.seconds + static_cast<double>(tick - tempo.tick) / quarter * 60.0 / tempo.bpm;
+}
+
+Tick TimeMap::tickAt(double seconds) const
+{
+    if (!std::isfinite(seconds) || seconds <= 0)
+        return 0;
+    if (seconds >= secondsAt(endOfTimeline))
+        return endOfTimeline;
+    const auto& tempo = *std::prev(std::ranges::upper_bound(tempos, seconds, {}, &Tempo::seconds));
+    return tempo.tick + std::llround((seconds - tempo.seconds) * tempo.bpm / 60.0 * quarter);
+}
+
+std::int64_t TimeMap::sampleAt(Tick tick, double sampleRate) const
+{
+    if (!std::isfinite(sampleRate) || sampleRate <= 0)
+        return 0;
+    const auto samples = secondsAt(tick) * sampleRate;
+    if (samples >= static_cast<double>(std::numeric_limits<std::int64_t>::max()))
+        return std::numeric_limits<std::int64_t>::max();
+    return std::llround(samples);
+}
+
+Tick TimeMap::tickAtSample(std::int64_t sample, double sampleRate) const
+{
+    return std::isfinite(sampleRate) && sampleRate > 0 ? tickAt(sample / sampleRate) : 0;
+}
+
+const TimeMap::Meter& TimeMap::meterAt(Tick tick) const
+{
+    return *std::prev(std::ranges::upper_bound(meters, tick, {}, &Meter::tick));
+}
+
+BarBeat TimeMap::barBeatAt(Tick tick) const
+{
+    tick = std::max<Tick>(tick, 0);
+    const auto& meter = meterAt(tick);
+    const auto beats = (tick - meter.tick) / meter.beat;
+    return {meter.bar + static_cast<int>(beats / meter.numerator),
+            1 + static_cast<int>(beats % meter.numerator), (tick - meter.tick) % meter.beat};
+}
+
+std::optional<Tick> TimeMap::tickAtBarBeat(int bar, int beat, Tick offset) const
+{
+    if (bar < 1 || beat < 1 || offset < 0)
+        return std::nullopt;
+    const auto& meter = *std::prev(std::ranges::upper_bound(meters, bar, {}, &Meter::bar));
+    if (beat > meter.numerator || offset >= meter.beat)
+        return std::nullopt;
+    const auto tick = meter.tick + ((static_cast<Tick>(bar) - meter.bar) * meter.numerator + beat - 1)
+        * meter.beat + offset;
+    if (tick > endOfTimeline)
+        return std::nullopt;
+    return tick;
+}
+
+Tick TimeMap::barStart(Tick tick) const
+{
+    tick = std::max<Tick>(tick, 0);
+    const auto& meter = meterAt(tick);
+    const auto length = meter.beat * meter.numerator;
+    return tick - (tick - meter.tick) % length;
+}
+
+Tick TimeMap::nextBar(Tick tick) const
+{
+    const auto& meter = meterAt(std::max<Tick>(tick, 0));
+    return barStart(tick) + meter.beat * meter.numerator;
+}
+
+Tick TimeMap::nextBeat(Tick tick) const
+{
+    tick = std::max<Tick>(tick, 0);
+    const auto& meter = meterAt(tick);
+    return tick + meter.beat - (tick - meter.tick) % meter.beat;
+}
+
+double Transport::update(ClockReading now)
+{
+    if (playing) {
+        const double elapsed = now.audioActive && previous.audioActive
+            ? now.audioSeconds - previous.audioSeconds : now.wallSeconds - previous.wallSeconds;
+        position += std::max(0.0, elapsed);
+    }
+    previous = now;
+    return position;
+}
+
+void Transport::play(ClockReading now) { update(now); playing = true; }
+void Transport::pause(ClockReading now) { update(now); playing = false; }
+void Transport::seek(double seconds, ClockReading now)
+{
+    previous = now;
+    position = std::max(0.0, seconds);
+}
+
+} // namespace daw
