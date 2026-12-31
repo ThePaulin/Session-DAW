@@ -50,6 +50,13 @@ The local Release build passed both acceptance tests and the live Core Audio clo
 | Cue with dormant slots | 16 | 39.41 ms | 177.3 MiB | 0.037 ms | 0.157 ms | 0 |
 | 48 active slots | 48 | 115.19 ms | 362.8 MiB | 0.112 ms | 0.494 ms | 0 |
 
+Both hosted runners passed the two Debug acceptance tests and met the Release fixture targets on `324c4c0`. Each loaded 16 instances for the cue with 48 configured slots. [Native build and benchmark run](https://github.com/ThePaulin/Session-DAW/actions/runs/52904252868)
+
+| Hosted runner | Edit snapshot | 48-slot prepare time | Peak memory | Block p95 | Slowest block | Deadline misses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| macOS 15 arm64, Xcode 16.4 | 11.54 ms | 193.44 ms | 333.3 MiB | 0.489 ms | 4.463 ms | 0 |
+| Windows Server 2022 x64, MSVC 19.44 | 10.56 ms | 291.77 ms | 361.3 MiB | 0.180 ms | 0.770 ms | 0 |
+
 Run `cmake --workflow --preset macos` or `cmake --workflow --preset windows` to build and run the acceptance tests. For a Release benchmark, build the same directory with `cmake --build build/macos --config Release` or `cmake --build build/windows --config Release`. Run the Release app executable with `--verify-milestone-2` followed by the built `Session Test Instrument.vst3` path, then add `--benchmark`. Add `--artifacts build/milestone-2-artifacts` to capture the Edit and Articulation Slots views.
 
 On macOS, the fixture is under `build/macos/prototypes/vst3/session_daw_fixture_instrument_artefacts/Release/VST3`. On Windows, use `build/windows/prototypes/vst3/session_daw_fixture_instrument_artefacts/Release/VST3`. CTest resolves the platform path automatically.
