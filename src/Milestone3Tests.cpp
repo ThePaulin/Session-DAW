@@ -29,7 +29,7 @@ Id marker(Session& cue, std::string name, Tick tick, std::optional<Frame> frame 
     return id;
 }
 
-bool near(double a, double b, double tolerance = 1.0e-7) { return std::abs(a - b) <= tolerance; }
+bool closeEnough(double a, double b, double tolerance = 1.0e-7) { return std::abs(a - b) <= tolerance; }
 
 bool waitUntil(const std::function<bool()>& predicate, int limitMs = 3000)
 {
@@ -125,7 +125,7 @@ void verifyModels(const File& folder)
     auto withLock = lockedCue;
     applySync(withLock, tempoFit);
     const TimeMap lockedBefore(lockedCue), lockedAfter(withLock);
-    check(near(lockedBefore.secondsAt(2 * quarter) - lockedBefore.secondsAt(quarter),
+    check(closeEnough(lockedBefore.secondsAt(2 * quarter) - lockedBefore.secondsAt(quarter),
                lockedAfter.secondsAt(2 * quarter) - lockedAfter.secondsAt(quarter))
           && std::abs(lockedAfter.secondsAt(quarter) - lockedBefore.secondsAt(quarter)) > 0.05,
           "solver modifies the unlocked tempo and preserves elapsed time inside the lock");
@@ -137,7 +137,7 @@ void verifyModels(const File& folder)
     const TimeMap fitMap(fitted);
     check(fitMap.barBeatAt(3 * quarter).bar == 2 && fitMap.barBeatAt(6 * quarter).bar == 3, "meter fit changes bar boundaries");
     for (const auto& hit : proposal.hits)
-        check(near(fitted.picture->frameAt(fitMap.secondsAt(hit.tick)), hit.predictedFrame),
+        check(closeEnough(fitted.picture->frameAt(fitMap.secondsAt(hit.tick)), hit.predictedFrame),
               "calculator results match the playback time map");
     check(history.undo() && history.session() == base && history.redo() && history.session() == fitted,
           "single undo and redo restore tempo and meter together");
@@ -145,9 +145,9 @@ void verifyModels(const File& folder)
           "edit the opening tempo");
     const auto& edited = history.session();
     const TimeMap editedMap(edited);
-    check(!near(eventSeconds(*fitted.event(fixture.beatMarker), fitted, fitMap),
+    check(!closeEnough(eventSeconds(*fitted.event(fixture.beatMarker), fitted, fitMap),
                 eventSeconds(*edited.event(fixture.beatMarker), edited, editedMap)), "beat marker moves against picture");
-    check(near(eventSeconds(*fitted.event(fixture.hits[0]), fitted, fitMap),
+    check(closeEnough(eventSeconds(*fitted.event(fixture.hits[0]), fitted, fitMap),
                eventSeconds(*edited.event(fixture.hits[0]), edited, editedMap))
           && eventTick(*edited.event(fixture.hits[0]), edited, editedMap)
               != eventTick(*fitted.event(fixture.hits[0]), fitted, fitMap), "frame marker retains picture while score position moves");
@@ -249,8 +249,8 @@ void verifyAudioFit(const File& instrument, const File& folder, Picture picture)
     for (std::size_t i = 0; i < onsets.size(); ++i) {
         const auto& hit = proposal.hits[i];
         const auto measured = cue.picture->frameAt(static_cast<double>(onsets[i]) / setup.rate);
-        check(near(measured, hit.predictedFrame, 0.003)
-              && near(measured, static_cast<double>(hit.targetFrame), 0.08),
+        check(closeEnough(measured, hit.predictedFrame, 0.003)
+              && closeEnough(measured, static_cast<double>(hit.targetFrame), 0.08),
               "measured playback onset agrees with preview and frame tolerance");
     }
 
@@ -446,7 +446,7 @@ void Workspace::verifyMilestone3(const File& clips, const File& instrument, cons
     const auto fitted = session();
     for (const auto& hit : proposal.hits) {
         seek(hit.tick, true);
-        check(near(session().picture->frameAt(timing.secondsAt(hit.tick)), hit.predictedFrame),
+        check(closeEnough(session().picture->frameAt(timing.secondsAt(hit.tick)), hit.predictedFrame),
               "workspace playback map matches calculator");
         seekEvent(*session().event(hit.marker));
         waitFrame(hit.targetFrame);
