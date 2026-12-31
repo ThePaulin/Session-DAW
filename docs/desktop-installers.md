@@ -38,3 +38,7 @@ The **Desktop installers** GitHub Actions workflow can also build and verify bot
 ## FFmpeg source and notices
 
 Both installers carry the corresponding unmodified FFmpeg source archive, LGPL text, upstream license notes, and the build script, source pin and configuration used for the helper. On macOS these files are in `Session DAW.app/Contents/Resources/ThirdParty/FFmpeg`. On Windows they are in `ThirdParty/FFmpeg` under the app’s installation directory. [FFmpeg 7.1.6 source](https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz)
+
+## Verification results
+
+Both installer jobs passed for `46692ac`. The mounted macOS app and the installed Windows app used the bundled FFmpeg to import a 25 fps MP4 and a 29.97 drop-frame MOV with embedded timecode. Both also accepted the explicit FFmpeg override. The macOS job checked the nested signatures. The Windows job uninstalled the app and checked that its FFmpeg executable and notices were removed. [Desktop installer checks](https://github.com/ThePaulin/Session-DAW/actions/runs/53009822706)
