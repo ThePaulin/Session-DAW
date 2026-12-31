@@ -51,8 +51,8 @@ private:
     std::deque<Route> queue;
     AudioSetup setup;
     bool changed{};
-    std::atomic<bool> scanning{};
-    std::jthread scanner;
+    std::atomic<bool> scanning{}, stopScanner{};
+    std::thread scanner;
 };
 
 juce::String slotStatusName(SlotStatus);

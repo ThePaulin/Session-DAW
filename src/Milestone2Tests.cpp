@@ -368,8 +368,10 @@ void Workspace::verifyMilestone2(const File& fixture, const File& artifacts, boo
         if (artifacts != File{}) {
             check(artifacts.createDirectory().wasOk(), "create acceptance artifact folder");
             auto snapshot = [&](const String& name, const Image& image) {
-                auto file = artifacts.getChildFile(name + ".png").createOutputStream();
-                check(file && PNGImageFormat{}.writeImageToStream(image, *file), "write acceptance snapshot");
+                MemoryOutputStream png;
+                check(PNGImageFormat{}.writeImageToStream(image, png)
+                      && artifacts.getChildFile(name + ".png").replaceWithData(png.getData(), png.getDataSize()),
+                      "write acceptance snapshot");
             };
             snapshot("Edit", view);
             showSlots(track);

@@ -30,7 +30,12 @@ bool sameInstance(const Patch& a, const Patch& b)
 } // namespace
 
 InstrumentHost::InstrumentHost() = default;
-InstrumentHost::~InstrumentHost() = default;
+InstrumentHost::~InstrumentHost()
+{
+    stopScanner.store(true);
+    if (scanner.joinable())
+        scanner.join();
+}
 
 String slotStatusName(SlotStatus state)
 {
@@ -265,7 +270,9 @@ bool InstrumentHost::scan(const File& bundle, ScanResult result)
 {
     if (scanning.exchange(true))
         return false;
-    scanner = std::jthread([this, bundle, result = std::move(result)](std::stop_token stop) {
+    if (scanner.joinable())
+        scanner.join();
+    scanner = std::thread([this, bundle, result = std::move(result)] {
         const TemporaryFile report(".xml");
         const auto executable = File::getSpecialLocation(File::currentExecutableFile).getFullPathName();
         ChildProcess worker;
@@ -275,7 +282,7 @@ bool InstrumentHost::scan(const File& bundle, ScanResult result)
             error = "Could not start the VST3 scanner.";
         } else {
             const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-            while (!stop.stop_requested() && std::chrono::steady_clock::now() < limit && worker.isRunning())
+            while (!stopScanner.load() && std::chrono::steady_clock::now() < limit && worker.isRunning())
                 worker.waitForProcessToFinish(50);
             if (worker.isRunning()) {
                 worker.kill();
@@ -292,7 +299,7 @@ bool InstrumentHost::scan(const File& bundle, ScanResult result)
                 error = "The scanner could not read this VST3 bundle.";
             }
         }
-        if (!stop.stop_requested())
+        if (!stopScanner.load())
             MessageManager::callAsync([result, instruments = std::move(instruments), error]() mutable {
                 result(std::move(instruments), error);
             });

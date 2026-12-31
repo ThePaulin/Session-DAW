@@ -42,6 +42,14 @@ Measure the Release app at 48 kHz with 256-sample buffers. The reproducible inst
 
 The three profiles cover the factory blank, a 16-track cue with 32 configured slots dormant, and all 48 slots active. Record representative hardware, device, buffer size and commercial patch readiness for release testing. The fixture measures processing time and peak resident memory. The live device clock check is available separately through `--verify-milestone-1 --verify-live-audio`.
 
+The local Release build passed both acceptance tests and the live Core Audio clock check on an Apple M1 MacBook Air with 16 GiB RAM, macOS 26.6.1 and Xcode 26.3. The Edit snapshot rendered in 6.04 ms.
+
+| Session profile | Active slots | Prepare time | Peak memory | Block p95 | Slowest block | Deadline misses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Factory blank | 0 | <0.01 ms | 82.9 MiB | <0.001 ms | <0.001 ms | 0 |
+| Cue with dormant slots | 16 | 39.41 ms | 177.3 MiB | 0.037 ms | 0.157 ms | 0 |
+| 48 active slots | 48 | 115.19 ms | 362.8 MiB | 0.112 ms | 0.494 ms | 0 |
+
 Run `cmake --workflow --preset macos` or `cmake --workflow --preset windows` to build and run the acceptance tests. For a Release benchmark, build the same directory with `cmake --build build/macos --config Release` or `cmake --build build/windows --config Release`. Run the Release app executable with `--verify-milestone-2` followed by the built `Session Test Instrument.vst3` path, then add `--benchmark`. Add `--artifacts build/milestone-2-artifacts` to capture the Edit and Articulation Slots views.
 
 On macOS, the fixture is under `build/macos/prototypes/vst3/session_daw_fixture_instrument_artefacts/Release/VST3`. On Windows, use `build/windows/prototypes/vst3/session_daw_fixture_instrument_artefacts/Release/VST3`. CTest resolves the platform path automatically.
