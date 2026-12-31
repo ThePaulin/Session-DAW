@@ -109,6 +109,8 @@ On Windows x64, the tester installed and ran `0.1.0`, loaded a Kontakt patch, sa
 
 In `0.1.1`, a Kontakt helper process handles patch state on its VST3 UI thread. The main window can display progress while the helper saves or recalls the patch. The MIDI test retries silent output for up to 45 seconds on the same prepared instance. The packaged fixture test verifies saving, recalling, retrying after a silent attempt, and returning audio from the helper. Retest the responsiveness and early MIDI test with the licensed Windows patch. [VST3 UI-thread requirements](https://steinbergmedia.github.io/vst3_doc/vstinterfaces/classSteinberg_1_1Vst_1_1IComponent.html)
 
+The `0.1.1` Windows installer passed the MSI installation, installed-app regression test, and uninstall checks in CI. The same fixture passed from the mounted `0.1.1` disk image on the local Mac. [Windows 0.1.1 build and package checks](https://github.com/ThePaulin/Session-DAW/actions/runs/52885444371/job/163724488319) · [0.1.1 draft installer release](https://github.com/ThePaulin/Session-DAW/releases/tag/untagged-5ed1b81a50140e2d22e2)
+
 The licensed macOS Kontakt test is deferred because Kontakt could not be installed on the test Mac. Development may proceed while that check remains open. Repeat the licensed patch test when Kontakt is available on macOS. The macOS native build, fixture suite, and installer verification remain passed.
 
 1. Install **Session DAW Feasibility** and open it. Choose **Browse Kontakt** and select the installed VST3 bundle. Common locations are `/Library/Audio/Plug-Ins/VST3` on macOS and `C:\Program Files\Common Files\VST3` on Windows. Use an authorized library with the same patch on both platforms.
