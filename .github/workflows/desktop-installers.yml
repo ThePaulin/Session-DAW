@@ -1,0 +1,138 @@
+name: Desktop installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_installers:
+        description: Retain the verified installers as workflow artifacts
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - '.github/workflows/desktop-installers.yml'
+      - 'cmake/PackageDesktop.cmake'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - 'packaging/**'
+      - 'prototypes/picture_seek.py'
+      - 'src/**'
+  push:
+    branches: [main, codex/bundle-ffmpeg]
+    paths:
+      - '.github/workflows/desktop-installers.yml'
+      - 'cmake/PackageDesktop.cmake'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - 'packaging/**'
+      - 'prototypes/picture_seek.py'
+      - 'src/**'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            runner: macos-15
+            preset: macos
+            extension: dmg
+          - name: Windows x64
+            runner: windows-2022
+            preset: windows
+            extension: msi
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up MSYS2 UCRT64
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
+        with:
+          msystem: UCRT64
+          install: >-
+            curl
+            make
+            xz
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-nasm
+
+      - name: Build the pinned Windows FFmpeg runtime
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        env:
+          SESSION_DAW_FFMPEG_JOBS: 4
+        run: bash packaging/build-ffmpeg.sh build/ffmpeg-runtime
+
+      - name: Build the pinned macOS FFmpeg runtime
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          SESSION_DAW_FFMPEG_JOBS: 4
+        run: bash packaging/build-ffmpeg.sh build/ffmpeg-runtime
+
+      - name: Create the Release installer
+        shell: pwsh
+        run: |
+          $runtime = (Resolve-Path build/ffmpeg-runtime).Path
+          $options = @('-DBUILD_TESTING=OFF', '-DSESSION_DAW_PACKAGE_DESKTOP=ON', "-DSESSION_DAW_FFMPEG_STAGE=$runtime")
+          cmake --preset ${{ matrix.preset }} -B build/desktop @options
+          cmake --build build/desktop --config Release --parallel 4
+          cpack --config build/desktop/CPackConfig.cmake -C Release -B build/desktop-installers
+
+      - name: Install the picture fixture generator
+        run: python -m pip install --disable-pip-version-check imageio-ffmpeg==0.6.0
+
+      - name: Check the app from the mounted DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          fixture_ffmpeg="$(python -c 'from imageio_ffmpeg import get_ffmpeg_exe; print(get_ffmpeg_exe())')"
+          mount_dir="$(mktemp -d)"
+          hdiutil attach build/desktop-installers/*.dmg -nobrowse -readonly -mountpoint "$mount_dir"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          codesign --verify --deep --strict "$mount_dir/Session DAW.app"
+          python packaging/verify-desktop.py "$mount_dir/Session DAW.app/Contents/MacOS/Session DAW" \
+            --fixture-ffmpeg "$fixture_ffmpeg"
+
+      - name: Check the installed MSI and uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $packages = @(Get-ChildItem build/desktop-installers/*.msi)
+          if ($packages.Count -ne 1) { throw 'Expected one Windows installer' }
+          $msi = '"' + $packages[0].FullName + '"'
+          $installLog = Join-Path $env:RUNNER_TEMP 'session-daw-desktop-msi.log'
+          $installArgs = @('/i', $msi, '/qn', '/norestart', '/L*v', ('"' + $installLog + '"'))
+          $install = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $installArgs
+          if ($install.ExitCode -ne 0) {
+            if (Test-Path $installLog) { Get-Content $installLog -Tail 80 }
+            throw "MSI installation failed ($($install.ExitCode))"
+          }
+          $root = Join-Path $env:ProgramFiles 'Session DAW'
+          try {
+            $fixture = python -c 'from imageio_ffmpeg import get_ffmpeg_exe; print(get_ffmpeg_exe())'
+            python packaging/verify-desktop.py (Join-Path $root 'Session DAW.exe') --fixture-ffmpeg $fixture
+            if ($LASTEXITCODE -ne 0) { throw 'Installed picture verification failed' }
+          } finally {
+            $uninstall = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/x', $msi, '/qn', '/norestart'
+            if ($uninstall.ExitCode -ne 0) { throw "MSI uninstall failed ($($uninstall.ExitCode))" }
+          }
+          foreach ($entry in @('Session DAW.exe', 'Tools/ffmpeg.exe', 'ThirdParty/FFmpeg')) {
+            if (Test-Path (Join-Path $root $entry)) { throw "Uninstall left $entry in place" }
+          }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: inputs.upload_installers
+        with:
+          name: session-daw-desktop-${{ matrix.preset }}
+          path: build/desktop-installers/*.${{ matrix.extension }}
+          if-no-files-found: error

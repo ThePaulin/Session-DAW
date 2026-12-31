@@ -44,7 +44,7 @@ StringArray command()
 
 Result run(const StringArray& args, std::chrono::steady_clock::duration timeout, const std::atomic_bool* cancel)
 {
-    const auto launchError = "FFmpeg could not start. Install FFmpeg 7.1 or later, or set SESSION_DAW_FFMPEG.";
+    const auto launchError = "FFmpeg could not start. Reinstall Session DAW or set SESSION_DAW_FFMPEG to a compatible executable.";
     const auto checkStop = [&] { return cancel && cancel->load(); };
     const auto stopError = [&] { return Result::fail(checkStop() ? "Picture operation cancelled." : "FFmpeg timed out."); };
     const auto childError = "FFmpeg could not read the picture. Check the file and the FFmpeg installation.";
@@ -162,6 +162,17 @@ String ffmpegExecutable()
     const auto configured = SystemStats::getEnvironmentVariable("SESSION_DAW_FFMPEG", {});
     if (configured.isNotEmpty())
         return configured;
+
+    const auto executable = File::getSpecialLocation(File::currentExecutableFile);
+#if JUCE_MAC
+    const auto bundled = executable.getParentDirectory().getSiblingFile("Helpers").getChildFile("ffmpeg");
+#elif JUCE_WINDOWS
+    const auto bundled = executable.getSiblingFile("Tools").getChildFile("ffmpeg.exe");
+#else
+    const File bundled;
+#endif
+    if (bundled.existsAsFile())
+        return bundled.getFullPathName();
 #if JUCE_MAC
     for (const auto* path : {"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"})
         if (File(path).existsAsFile())

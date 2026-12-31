@@ -6,7 +6,7 @@ Session DAW is a desktop digital audio workstation for film composers and orches
 
 Session DAW opens a blank factory orchestra in Arrange. Edit the roster, MIDI regions and conductor events, and save the cue as a `.sessiondaw` project. Open a region in Edit to work in the linked staff and piano roll. Use **Articulation** to assign a technique to selected notes and **Slots** to configure its VST3 instrument. **Templates** saves reusable orchestra setups, including patch state.
 
-Arrange also imports H.264 MOV and MP4 picture, shows a transport-linked preview, and supports frame-locked markers and picture loops. **Sync Points** previews tempo and meter edits against selected picture hits. Install FFmpeg 7.1 or later for picture decoding. Set `SESSION_DAW_FFMPEG` to the executable path when FFmpeg is outside your app’s search path.
+Arrange also imports H.264 MOV and MP4 picture, shows a transport-linked preview, and supports frame-locked markers and picture loops. **Sync Points** previews tempo and meter edits against selected picture hits. The desktop installers bundle FFmpeg for picture import. Unpackaged builds use a separate FFmpeg 7.1 or later. Set `SESSION_DAW_FFMPEG` to the executable path to override the default. [Desktop installers](docs/desktop-installers.md)
 
 See the [Milestone 3 verification record](docs/milestone-3-verification.md) for the picture walkthrough and the [Milestone 2 verification record](docs/milestone-2-verification.md) for the editing and plug-in walkthrough.
 

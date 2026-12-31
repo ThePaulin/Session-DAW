@@ -19,12 +19,13 @@ def main():
     parser.add_argument("--artifacts", type=Path)
     parser.add_argument("--configuration", default="Release")
     args = parser.parse_args()
-    executable = os.environ.get("SESSION_DAW_FFMPEG") or shutil.which("ffmpeg")
+    runtime = os.environ.get("SESSION_DAW_FFMPEG")
+    executable = os.environ.get("SESSION_DAW_FIXTURE_FFMPEG") or runtime or shutil.which("ffmpeg")
     if not executable:
         executable = next((str(p) for p in map(Path, ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"))
                            if p.is_file()), None)
     if not executable:
-        print("Picture acceptance requires FFmpeg with libx264. Set SESSION_DAW_FFMPEG to its executable.")
+        print("Picture acceptance needs FFmpeg with libx264. Set SESSION_DAW_FIXTURE_FFMPEG to its executable.")
         return 77
 
     with tempfile.TemporaryDirectory(prefix="session-daw-picture-") as tmp:
@@ -46,7 +47,7 @@ def main():
             command.append("--require-seek-budget")
         if args.artifacts:
             command += ["--artifacts", str(args.artifacts.resolve())]
-        result = subprocess.run(command, env={**os.environ, "SESSION_DAW_FFMPEG": executable},
+        result = subprocess.run(command, env={**os.environ, "SESSION_DAW_FFMPEG": runtime or executable},
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                 encoding="utf-8", errors="replace", check=False, timeout=110)
         print(result.stdout, end="")

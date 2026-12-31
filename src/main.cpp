@@ -25,6 +25,27 @@ public:
             quit();
             return;
         }
+        if (!args.isEmpty() && args[0] == "--check-picture") {
+            if (args.size() != 2) {
+                std::cerr << "Usage: Session DAW --check-picture <picture.mov or picture.mp4>\n";
+                setApplicationReturnValue(2);
+            } else {
+                const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
+                daw::PictureSource source;
+                const auto result = daw::probePicture(file, source);
+                if (result.failed()) {
+                    std::cerr << result.getErrorMessage() << '\n';
+                    setApplicationReturnValue(1);
+                } else {
+                    const auto& picture = source.picture;
+                    std::cout << "FFmpeg: " << daw::ffmpegExecutable().toStdString() << '\n'
+                              << picture.frames << " frames at " << picture.rate.numerator << '/'
+                              << picture.rate.denominator << " fps, start timecode " << picture.startTimecode << '\n';
+                }
+            }
+            quit();
+            return;
+        }
 #if SESSION_DAW_TESTS
         const auto artifactsIndex = args.indexOf("--artifacts");
         const auto artifacts = artifactsIndex >= 0 && artifactsIndex + 1 < args.size()
