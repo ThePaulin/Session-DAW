@@ -267,7 +267,11 @@ TemplateLibrary::TemplateLibrary(File appData) : root(std::move(appData)) {}
 
 File TemplateLibrary::defaultAppData()
 {
-    return File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("Session DAW");
+    auto directory = File::getSpecialLocation(File::userApplicationDataDirectory);
+#if JUCE_MAC
+    directory = directory.getChildFile("Application Support");
+#endif
+    return directory.getChildFile("Session DAW");
 }
 
 File TemplateLibrary::folder() const { return root.getChildFile("Templates"); }

@@ -67,6 +67,7 @@ private:
     View view{View::arrange};
     juce::ScrollBar horizontal{false}, vertical{true};
     std::optional<Drag> drag;
+    bool scrubbing{};
 };
 
 } // namespace daw

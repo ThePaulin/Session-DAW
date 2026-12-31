@@ -11,6 +11,9 @@
       "displayName": "macOS with Xcode",
       "generator": "Xcode",
       "binaryDir": "${sourceDir}/build/macos",
+      "cacheVariables": {
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0"
+      },
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",

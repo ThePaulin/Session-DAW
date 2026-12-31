@@ -5,7 +5,6 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 
 #include <atomic>
-#include <map>
 
 namespace daw {
 
@@ -17,6 +16,10 @@ public:
     void audioDeviceIOCallbackWithContext(const float* const*, int, float* const*, int, int,
                                           const juce::AudioIODeviceCallbackContext&) override;
 private:
+    void reset(double sampleRate);
+#if SESSION_DAW_TESTS
+    friend void verifyDeviceClock();
+#endif
     std::atomic<std::int64_t> elapsedNanos{};
     std::atomic<bool> active{};
     std::int64_t baseNanos{}, samples{};

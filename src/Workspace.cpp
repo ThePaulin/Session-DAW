@@ -103,7 +103,12 @@ ClockReading DeviceClock::read() const
 
 void DeviceClock::audioDeviceAboutToStart(AudioIODevice* device)
 {
-    rate = device->getCurrentSampleRate();
+    reset(device->getCurrentSampleRate());
+}
+
+void DeviceClock::reset(double sampleRate)
+{
+    rate = sampleRate;
     baseNanos = elapsedNanos.load(std::memory_order_relaxed);
     samples = 0;
     active.store(rate > 0, std::memory_order_release);
@@ -1310,6 +1315,31 @@ void Workspace::verifyInterface(const juce::File& artifacts)
     const auto factory = factoryOrchestra();
     require(session() == factory && session().tracks.size() == 20 && session().resources.empty(),
             "factory roster and empty plug-in setup");
+    const auto dragMouse = [&](Point<float> at, Point<float> down, int clicks, bool dragged) {
+        const auto now = Time::getCurrentTime();
+        return MouseEvent(Desktop::getInstance().getMainMouseSource(), at, ModifierKeys::leftButtonModifier,
+                          0, 0, 0, 0, 0, &timeline, &timeline, now, down, now, clicks, dragged);
+    };
+    const float firstTrackY = static_cast<float>(timeline.laneBounds(Lane::marker).getBottom() + 42);
+    const Point<float> create{224, firstTrackY};
+    timeline.mouseDown(dragMouse(create, create, 2, false));
+    timeline.mouseUp(dragMouse(create, create, 2, false));
+    require(session().regions.size() == 1, "double-click an empty timeline cell to create a region");
+    const auto dragId = session().selection.id;
+    const Point<float> from{260, firstTrackY}, moved{308, firstTrackY + 34};
+    timeline.mouseDown(dragMouse(from, from, 1, false));
+    timeline.mouseDrag(dragMouse(moved, from, 1, true));
+    timeline.mouseUp(dragMouse(moved, from, 1, true));
+    require(session().region(dragId)->track == session().tracks[1].id
+            && session().region(dragId)->start == 5 * quarter / 4, "drag moves a region in time and between tracks");
+    const Point<float> edge{448, moved.y}, trimmed{424, moved.y};
+    timeline.mouseDown(dragMouse(edge, edge, 1, false));
+    timeline.mouseDrag(dragMouse(trimmed, edge, 1, true));
+    timeline.mouseUp(dragMouse(trimmed, edge, 1, true));
+    require(session().region(dragId)->length == 13 * quarter / 4, "right-edge drag trims a region");
+    undoButton.onClick();
+    require(session().region(dragId)->length == 15 * quarter / 4, "trim is an undoable action");
+    startFrom(templates.choices().front());
     addTrackButton.onClick();
     const auto added = session().selectedTrack();
     formText("Name", "Harp");

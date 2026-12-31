@@ -452,8 +452,10 @@ void Timeline::mouseDown(const MouseEvent& e)
     if (e.x >= gridBounds().getRight() || e.y >= gridBounds().getBottom())
         return;
     if (e.y < rulerHeight) {
-        if (e.x >= headerWidth)
+        if (e.x >= headerWidth) {
+            scrubbing = true;
             seek(toTick(e.x, !e.mods.isAltDown()));
+        }
         return;
     }
     if (e.y < rosterTop) {
@@ -500,6 +502,10 @@ void Timeline::mouseDown(const MouseEvent& e)
 
 void Timeline::mouseDrag(const MouseEvent& e)
 {
+    if (scrubbing) {
+        seek(toTick(std::clamp(e.x, headerWidth, gridBounds().getRight()), !e.mods.isAltDown()));
+        return;
+    }
     if (!drag)
         return;
     const auto& original = drag->original;
@@ -531,6 +537,7 @@ void Timeline::mouseDrag(const MouseEvent& e)
 
 void Timeline::mouseUp(const MouseEvent&)
 {
+    scrubbing = false;
     if (drag) {
         const auto movement = *drag;
         drag.reset();

@@ -1,9 +1,10 @@
 #include "Workspace.h"
 
+#include <algorithm>
 #include <iostream>
 
 #if SESSION_DAW_TESTS
-int runMilestoneTests(const juce::File& artifacts);
+int runMilestoneTests(const juce::File& artifacts, bool liveAudio);
 #endif
 
 namespace {
@@ -21,7 +22,7 @@ public:
             const auto index = args.indexOf("--artifacts");
             const auto artifacts = index >= 0 && index + 1 < args.size()
                 ? juce::File::getCurrentWorkingDirectory().getChildFile(args[index + 1]) : juce::File{};
-            setApplicationReturnValue(runMilestoneTests(artifacts));
+            setApplicationReturnValue(runMilestoneTests(artifacts, args.contains("--verify-live-audio")));
             quit();
             return;
         }

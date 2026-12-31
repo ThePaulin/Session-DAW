@@ -1,5 +1,6 @@
 #include "Workspace.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -77,10 +78,19 @@ void documentsAndResources(const File& root)
                                  media.getFullPathName().toStdString(), "AAB/Ym9keQ=="});
     session.resources.push_back({session.allocateId(), session.tracks.front().id, ResourceKind::plugin,
                                  "Sustain", "test-fixture", {}, "AAECA/8="});
+#if JUCE_WINDOWS
+    const std::string foreign = "/Volumes/Orchestra/Samples";
+#else
+    const std::string foreign = "Z:\\Orchestra\\Samples";
+#endif
+    session.resources.push_back({session.allocateId(), 0, ResourceKind::library, "Remote library", {}, foreign, {}});
     check(writeDocument(file, session, DocumentKind::project));
     Session opened;
     check(readDocument(file, opened, DocumentKind::project));
     check(opened == session, "versioned document round-trips all data");
+    check(opened.resources.back().path == foreign && localResourceFile(opened.resources.back()) == File{}
+          && resourceStatus(opened.resources.back()) == ResourceStatus::missing,
+          "foreign absolute resource paths remain intact and are reported missing");
     check(resourceStatus(opened.resources[0]) == ResourceStatus::missing, "missing external resource persists as placeholder");
     check(resourceStatus(opened.resources[1]) == ResourceStatus::unassigned, "unassigned resource persists");
     History history(opened);
@@ -113,15 +123,57 @@ void documentsAndResources(const File& root)
     check(opened == expected, "rejected save leaves prior file intact");
 }
 
+void verifyLiveAudio()
+{
+    DeviceClock clock;
+    AudioDeviceManager manager;
+    check(manager.initialiseWithDefaultDevices(0, 2).isEmpty(), "open the default audio output device");
+    manager.addAudioCallback(&clock);
+    const auto start = clock.read();
+    for (int attempt = 0; attempt < 40 && clock.read().audioSeconds - start.audioSeconds < 0.02; ++attempt)
+        Thread::sleep(25);
+    const auto after = clock.read();
+    manager.removeAudioCallback(&clock);
+    check(after.audioActive && after.audioSeconds - start.audioSeconds >= 0.02,
+          "default audio output delivers real sample-clock callbacks");
+    std::cout << "PASS live " << manager.getCurrentAudioDeviceType().toStdString() << " output sample clock\n";
+}
+
 } // namespace
 
-int runMilestoneTests(const juce::File& artifacts)
+namespace daw {
+void verifyDeviceClock()
+{
+    DeviceClock device;
+    device.reset(48000);
+    std::array<float, 511> samples;
+    samples.fill(1.0f);
+    auto* channel = samples.data();
+    device.audioDeviceIOCallbackWithContext(nullptr, 0, &channel, 1, 256, {});
+    device.audioDeviceIOCallbackWithContext(nullptr, 0, &channel, 1, 511, {});
+    const auto before = device.read();
+    check(before.audioActive && std::abs(before.audioSeconds - 767.0 / 48000) < 1e-9,
+          "sample clock accumulates variable callback lengths");
+    check(std::ranges::all_of(samples, [](float sample) { return sample == 0; }), "empty cue outputs silence");
+    device.audioDeviceStopped();
+    check(!device.read().audioActive, "stopped audio device releases the sample clock");
+    device.reset(44100);
+    device.audioDeviceIOCallbackWithContext(nullptr, 0, &channel, 1, 441, {});
+    check(std::abs(device.read().audioSeconds - before.audioSeconds - 0.01) < 1e-9,
+          "sample counter remains continuous across device rate changes");
+}
+} // namespace daw
+
+int runMilestoneTests(const juce::File& artifacts, bool liveAudio)
 {
     try {
         juce::TemporaryFile scratch(".milestone-1");
         const auto root = scratch.getFile();
         check(root.createDirectory());
         clockAndTiming();
+        daw::verifyDeviceClock();
+        if (liveAudio)
+            verifyLiveAudio();
         std::cout << "PASS tempo, meter, sample conversion and transport\n";
         documentsAndResources(root);
         std::cout << "PASS versioned files, atomic replacement and external resources\n";
