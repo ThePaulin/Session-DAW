@@ -5,13 +5,15 @@
 | Check | macOS arm64 | Windows x64 |
 | --- | --- | --- |
 | Native Debug executable and CTest | Pass on macOS 15 in CI and macOS 26.6.1 locally | Pass on Windows Server 2022 with Visual Studio 2022 |
-| Release VST3 instrument and effect fixtures | Pass on Apple M1 with Xcode 26.3 | Prototype runner result pending |
-| Installed test app and packaged VST3 fixtures | Pass from the mounted arm64 disk image | Windows MSI validation pending |
-| 1080p H.264/MOV seek and timecode | 52 of 52 seeks matched | Prototype runner result pending |
-| Conductor score and B-flat clarinet part | Verovio SVG and LilyPond PDF generated | Prototype runner result pending |
+| Release VST3 instrument and effect fixtures | Pass on Apple M1 locally and macOS 15 arm64 in CI | Pass on Windows Server 2022 x64 |
+| Installed test app and packaged VST3 fixtures | Pass from the mounted arm64 disk image | MSI install, installed-app self-test, and uninstall passed |
+| 1080p H.264/MOV seek and timecode | 52 of 52 seeks matched locally and in CI | 52 of 52 seeks matched |
+| Conductor score and B-flat clarinet part | Verovio SVG and LilyPond PDF generated locally; Verovio SVG verified in CI | Verovio SVG verified |
 | Licensed Kontakt recall, playback, and effect routing | Manual test pending | Manual test pending |
 
 The native build results are for `018c656`. [GitHub Actions run](https://github.com/ThePaulin/Session-DAW/actions/runs/52863405884)
+
+Both installer jobs passed for `8b5f15d`. Sign in with write access to the repository to download the CI-built `Darwin-arm64.dmg` or `Windows-AMD64.msi` from the draft. [Installer build run](https://github.com/ThePaulin/Session-DAW/actions/runs/52868022643) · [Draft installer release](https://github.com/ThePaulin/Session-DAW/releases/tag/untagged-c8d2bf3106bd609fc011)
 
 ## Initial platform decisions
 
@@ -54,7 +56,14 @@ The score fixture has a rehearsal mark, timecode, articulations, two staves in c
 | Audio | Offline block p95 below 2.67 ms and zero blocks above the 5.33 ms deadline for each fixture profile |
 | Picture | Zero decoded-frame error and p95 seek latency at or below 100 ms across the 1080p fixture rates |
 
-Repeat these profiles on Windows and measure callback underruns, input-to-output latency, disk streaming, sample preload, and seek timing on both desktop machines. Use the blank orchestra, a typical cue with picture, and a larger template with dormant articulations when session files become available. Set release budgets using those sessions and the authorized Kontakt library.
+In CI, both platforms decoded all 52 requested frames with zero frame error and had zero audio block overruns. The Windows Server 2022 runner used an Intel Xeon Platinum 8573C with 16 GiB RAM. The macOS 15.8.3 runner used a virtual Apple M1 with 7 GiB RAM.
+
+| CI runner | 48-chain setup | Peak memory | 48-chain block p95 | Slowest seek p95 across fixture rates | Conductor render |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| macOS arm64 | 532 ms | 311 MiB | 0.632 ms | 143 ms | 61 ms |
+| Windows x64 | 434 ms | 330 MiB | 0.266 ms | 96 ms | 63 ms |
+
+The macOS CI runner exceeded the fixture setup and seek budgets; the physical M1 met both. Measure callback underruns, input-to-output latency, disk streaming, sample preload, and seek timing on desktop hardware. Use the blank orchestra, a typical cue with picture, and a larger template with dormant articulations when session files become available. Set release budgets using those sessions and the authorized Kontakt library.
 
 ## Reproduce the checks
 
@@ -102,4 +111,4 @@ lilypond --output=build/evidence/notation build/evidence/notation/conductor.ly
 4. Choose **Run MIDI Test**. The app triggers MIDI note 60 and reports peaks before and after the gain plug-in. A pass requires activity from Kontakt and an effect output equal to 25% of its input within the fixture tolerance. **Play Result** plays the processed signal on the default device.
 5. Repeat on the other OS. Record the OS and CPU, Kontakt version, library and patch names, patch recall result, and the displayed test result.
 
-The exit gate remains open until both environments pass the prototype checks and the licensed patch recall test. Longer picture imports, physical audio/MIDI hardware behavior, signing and notarization, and distribution licensing remain open risks.
+The prototype checks passed on both CI environments. The exit gate remains open pending licensed patch recall on both desktop systems. Longer picture imports, physical audio/MIDI hardware behavior, signing and notarization, and distribution licensing remain open risks.
