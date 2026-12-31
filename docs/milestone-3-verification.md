@@ -25,7 +25,7 @@ The preview uses video from the source file and Session DAW audio for the cue. T
 | Multi-hit fit, infeasibility, and undo | Drives the desktop calculator with three constrained hits. Runs with and without an allowed meter edit, checks lock behavior and hit diagnostics, and verifies one-command undo and redo. |
 | Playback and picture | Checks exact decoded frame pixels for 20 uncached seeks at each supported rate, plus ruler and slider scrubbing, frame steps, and loop playback. Measures VST3 audio onsets against the preview's frame errors and verifies the loop wraps within an audio callback. |
 
-Run `cmake --workflow --preset macos` or `cmake --workflow --preset windows`. The model check runs without FFmpeg. The picture check uses Python 3 and FFmpeg with `libx264`. The native GitHub Actions workflow provisions the same fixture dependency on both runners. Use the Release build to record seek results.
+Run `cmake --workflow --preset macos` or `cmake --workflow --preset windows`. The model check runs without FFmpeg. The picture check uses Python 3 and FFmpeg with `libx264`. The native GitHub Actions workflow provisions the same fixture dependency on both runners. Debug checks frame accuracy and transport behavior. Release also enforces the 100 ms p95 seek budget at each supported rate.
 
 ```sh
 cmake --build build/macos --config Release
@@ -34,13 +34,15 @@ ctest --test-dir build/macos -C Release -R session_daw.milestone_3 --no-tests=er
 
 On Windows, substitute `build/windows`. Run `prototypes/picture_acceptance.py` with the built app, the compiled instrument fixture, and `--artifacts` followed by an output directory to capture Arrange and the proposal preview.
 
-## Local Release results
+## Release results
 
-All four native tests passed on an Apple M1 MacBook Air with 16 GiB RAM, macOS 26.6.1, Xcode 26.3 and FFmpeg 7.1. Each seek was measured from the desktop transport command to the preview receiving the decoded image, with its frame cache cleared before the request.
+Commit `9e42785` passed all four tests on the local Apple M1 MacBook Air with 16 GiB RAM, macOS 26.6.1, Xcode 26.3 and FFmpeg 7.1. The Windows Server 2022 x64 runner passed all four Debug tests and both Milestone 3 Release tests. [Windows verification](https://github.com/ThePaulin/Session-DAW/actions/runs/52967793638/job/163996066547)
 
-| Rate | Cold seeks | Worst frame error | p95 |
-| --- | ---: | ---: | ---: |
-| 24 | 20 | 0 | 35.1 ms |
-| 25 | 20 | 0 | 38.5 ms |
-| 24000/1001 | 20 | 0 | 35.9 ms |
-| 30000/1001 drop-frame | 20 | 0 | 37.7 ms |
+Each seek was measured from the desktop transport command to preview delivery with its frame cache cleared. Each platform passed 20 uncached seeks per rate with zero frame error. AVFoundation delivered all 80 measured frames on the local Mac.
+
+| Rate | Local macOS p95 | Hosted Windows p95 |
+| --- | ---: | ---: |
+| 24 | 24.9 ms | 58.0 ms |
+| 25 | 25.1 ms | 55.1 ms |
+| 24000/1001 | 25.3 ms | 57.0 ms |
+| 30000/1001 drop-frame | 25.1 ms | 55.0 ms |
