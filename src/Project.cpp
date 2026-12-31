@@ -21,7 +21,7 @@ using juce::Identifier;
 using juce::Result;
 using juce::String;
 using juce::var;
-constexpr int fileVersion = 2;
+constexpr int fileVersion = 3;
 
 var object(std::initializer_list<std::pair<Identifier, var>> fields)
 {
@@ -85,6 +85,7 @@ public:
     }
 
     Fields child(const Identifier& key) const { return Fields(data->getProperty(key)); }
+    bool has(const Identifier& key) const { return !data->getProperty(key).isVoid(); }
 
 private:
     [[noreturn]] static void fail(const Identifier& key)
@@ -171,15 +172,26 @@ var encode(const Session& session, DocumentKind kind)
         events.add(object({{"id", number(event.id)}, {"lane", static_cast<int>(event.lane)},
                            {"tick", number(event.tick)}, {"bpm", event.bpm},
                            {"numerator", event.numerator}, {"denominator", event.denominator},
-                           {"text", asText(event.text)}}));
+                           {"text", asText(event.text)}, {"frame", event.frame ? number(*event.frame) : var{}}}));
     for (const auto& item : session.resources)
         resources.add(object({{"id", number(item.id)}, {"track", number(item.track)},
                               {"kind", static_cast<int>(item.kind)}, {"name", asText(item.name)},
                               {"identity", asText(item.identity)}, {"path", asText(item.path)},
                               {"opaqueState", asText(item.opaqueState)}}));
+    var picture;
+    if (const auto& clip = session.picture) {
+        var loop;
+        if (clip->loop)
+            loop = object({{"in", number(clip->loop->in)}, {"out", number(clip->loop->out)},
+                           {"enabled", static_cast<int>(clip->loop->enabled)}});
+        picture = object({{"path", asText(clip->path)}, {"rateNumerator", clip->rate.numerator},
+            {"rateDenominator", clip->rate.denominator}, {"frames", number(clip->frames)},
+            {"startTimecode", asText(clip->startTimecode)}, {"offset", number(clip->offset)}, {"loop", loop}});
+    }
     return object({{"format", "Session DAW"}, {"kind", kindName(kind)}, {"version", fileVersion},
                    {"nextId", number(session.nextId)}, {"tracks", var(tracks)}, {"regions", var(regions)},
                    {"events", var(events)}, {"resources", var(resources)}, {"playhead", number(session.playhead)},
+                   {"picture", picture}, {"playheadSeconds", session.playheadSeconds ? var(*session.playheadSeconds) : var{}},
                    {"selection", object({{"kind", static_cast<int>(session.selection.kind)},
                                          {"id", number(session.selection.id)}, {"notes", var(noteSelection)}})}});
 }
@@ -203,6 +215,24 @@ Session decode(const var& json, const File& file, DocumentKind kind)
     Session session;
     session.nextId = root.integer("nextId");
     session.playhead = root.integer("playhead");
+    if (version >= 3 && root.has("playheadSeconds"))
+        session.playheadSeconds = root.decimal("playheadSeconds");
+    if (version >= 3 && root.has("picture")) {
+        const auto fields = root.child("picture");
+        auto& clip = session.picture.emplace();
+        clip.path = projectPath(fields.string("path"), file);
+        clip.rate = {fields.integer32("rateNumerator"), fields.integer32("rateDenominator")};
+        clip.frames = fields.integer("frames");
+        clip.startTimecode = fields.text("startTimecode");
+        clip.offset = fields.integer("offset");
+        if (fields.has("loop")) {
+            const auto loop = fields.child("loop");
+            const auto enabled = loop.integer32("enabled");
+            if (enabled != 0 && enabled != 1)
+                throw std::runtime_error("Invalid picture loop switch.");
+            clip.loop = FrameLoop{loop.integer("in"), loop.integer("out"), enabled == 1};
+        }
+    }
     const auto selection = root.child("selection");
     session.selection = {static_cast<SelectionKind>(selection.integer32("kind")), selection.integer("id")};
     if (version >= 2)
@@ -250,6 +280,8 @@ Session decode(const var& json, const File& file, DocumentKind kind)
         session.events.push_back({fields.integer("id"), static_cast<Lane>(fields.integer32("lane")),
                                   fields.integer("tick"), fields.decimal("bpm"), fields.integer32("numerator"),
                                   fields.integer32("denominator"), fields.text("text")});
+        if (version >= 3 && fields.has("frame"))
+            session.events.back().frame = fields.integer("frame");
     }
     for (const auto& value : root.array("resources")) {
         const Fields fields(value);

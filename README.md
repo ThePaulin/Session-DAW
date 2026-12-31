@@ -6,12 +6,14 @@ Session DAW is a desktop digital audio workstation for film composers and orches
 
 Session DAW opens a blank factory orchestra in Arrange. Edit the roster, MIDI regions and conductor events, and save the cue as a `.sessiondaw` project. Open a region in Edit to work in the linked staff and piano roll. Use **Articulation** to assign a technique to selected notes and **Slots** to configure its VST3 instrument. **Templates** saves reusable orchestra setups, including patch state.
 
-See the [Milestone 2 verification record](docs/milestone-2-verification.md) for the editing and plug-in walkthrough.
+Arrange also imports H.264 MOV and MP4 picture, shows a transport-linked preview, and supports frame-locked markers and picture loops. **Sync Points** previews tempo and meter edits against selected picture hits. Install FFmpeg 7.1 or later for picture decoding. Set `SESSION_DAW_FFMPEG` to the executable path when FFmpeg is outside your app’s search path.
+
+See the [Milestone 3 verification record](docs/milestone-3-verification.md) for the picture walkthrough and the [Milestone 2 verification record](docs/milestone-2-verification.md) for the editing and plug-in walkthrough.
 
 ## Planned workflow
 
 1. Start with a standard orchestra template. Customize the roster and assign VST instruments such as Kontakt to the articulation slots you need. Save the setup as a reusable template and optionally make it your default.
-2. Import picture, set its frame rate and start timecode, and mark dialogue, cuts, or other cue hits. Use the sync-point calculator to propose a tempo and meter map.
+2. Import picture, confirm its frame rate and start timecode, and mark dialogue, cuts, or other cue hits. Use the sync-point calculator to propose a tempo and meter map.
 3. Compose in the MIDI editor or from connected controllers. Assign an input to one track or distribute live chords across an orchestral selection.
 4. Work between **Arrange** for the whole cue, **Edit** for linked notation and MIDI, **Score** for the conductor score and parts, and **Space** for placement, room sound, and the effects mix.
 5. Print the conductor score, one selected part, or the complete set of individual parts.
@@ -33,7 +35,7 @@ Use CMake 3.25 or newer and run the workflow for your platform from the reposito
 | macOS | Xcode with its macOS SDK selected | `cmake --workflow --preset macos` |
 | Windows x64 | Visual Studio 2022 or Build Tools with the Desktop development with C++ workload and a Windows SDK | `cmake --workflow --preset windows` |
 
-Each workflow configures a project under `build/`, builds the Debug app and its VST3 test fixture, and runs the Milestone 1 and 2 acceptance tests with CTest. GitHub Actions uses the same presets.
+Each workflow configures a project under `build/`, builds the Debug app and its VST3 test fixture, and runs the Milestone 1–3 acceptance tests with CTest. The picture fixture also needs Python 3 and FFmpeg with `libx264`. GitHub Actions uses the same presets and provisions the fixture tools.
 
 | Platform | Launch after building |
 | --- | --- |

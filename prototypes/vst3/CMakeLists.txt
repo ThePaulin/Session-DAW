@@ -38,6 +38,12 @@ if(BUILD_TESTING)
     add_test(NAME session_daw.milestone_2 COMMAND session_daw --verify-milestone-2 "${instrument_bundle}"
         "$<$<CONFIG:Release>:--benchmark>")
     set_tests_properties(session_daw.milestone_2 PROPERTIES TIMEOUT 60)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME session_daw.milestone_3_picture COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/prototypes/picture_acceptance.py" "$<TARGET_FILE:session_daw>" "${instrument_bundle}")
+        set_tests_properties(session_daw.milestone_3_picture PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77)
+    endif()
 endif()
 if(NOT SESSION_DAW_BUILD_VST3_PROTOTYPE)
     return()

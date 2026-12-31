@@ -35,7 +35,7 @@ public:
     Playback();
     ~Playback();
     void prepare(const Session&, const TimeMap&, const Voices&, AudioSetup);
-    void setTransport(double seconds, bool playing);
+    void setTransport(double seconds, bool playing, TimeLoop loop = {});
     void render(float* const* output, int channels, int frames, double rate) noexcept;
     void collect();
 
@@ -46,9 +46,11 @@ private:
     std::unique_ptr<Plan> reference;
     std::atomic<std::uint64_t> change{};
     std::atomic<double> requestedSeconds{};
+    std::atomic<double> requestedLoopIn{}, requestedLoopOut{};
     std::atomic<bool> requestedPlaying{};
     std::uint64_t appliedChange{};
     double seconds{}, renderRate{};
+    TimeLoop loop;
     std::int64_t cursor{};
     bool playing{};
 };

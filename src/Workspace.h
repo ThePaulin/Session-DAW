@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Project.h"
+#include "PictureMedia.h"
 #include "SlotEditor.h"
 #include "Timeline.h"
 #include <juce_audio_devices/juce_audio_devices.h>
@@ -43,6 +44,7 @@ public:
 #if SESSION_DAW_TESTS
     void verifyInterface(const juce::File& artifacts);
     void verifyMilestone2(const juce::File& instrument, const juce::File& artifacts, bool benchmark);
+    void verifyMilestone3(const juce::File& clips, const juce::File& instrument, const juce::File& artifacts);
 #endif
 
 private:
@@ -74,11 +76,26 @@ private:
     void closePatchEditor(bool saveState);
     void synchroniseAudio();
     bool primePlayback(Tick, bool active, bool rearm = false);
-    void startPlayback(Tick, const ClockReading&);
+    void startPlayback(const ClockReading&);
     void changeView(Timeline::View);
     void navigateEvent(int direction, std::optional<Lane> lane = Lane::marker);
     void locate();
     void seek(Tick, bool follow = false);
+    void seekSeconds(double, bool follow = false);
+    void seekEvent(const Event&, bool follow = true);
+    void displayPosition(double, bool follow, bool discontinuity = false);
+    void setPlaybackPosition(double, bool playing);
+    void importPicture(bool relink = false);
+    void inspectPicture(const juce::File&, bool relink);
+    void refreshPictureSource();
+    void configurePicture(Inspector&);
+    void removePicture();
+    void scrubPicture(Tick);
+    void stepPicture(int direction);
+    void seekFrame(Frame);
+    void locatePicture();
+    void addPictureMarker();
+    void showSync();
     void playPause();
     Tick currentTick();
     Session snapshot();
@@ -122,6 +139,13 @@ private:
     AudioSetup audioSetup;
     juce::AudioDeviceManager devices;
     Transport transport;
+    PicturePreview picturePreview;
+    std::shared_ptr<const PictureSource> pictureSource;
+    std::string requestedPicture;
+    std::uint64_t pictureRequest{};
+    std::uint64_t importRequest{};
+    std::optional<Frame> requestedFrame;
+    bool previewPlaying{};
     Timeline::View view{Timeline::View::arrange};
     Tick displayedTick{};
     juce::File projectFile;
@@ -135,6 +159,7 @@ private:
     std::unique_ptr<Inspector> inspector;
     std::unique_ptr<SlotEditor> slots;
     std::unique_ptr<PatchWindow> patchEditor;
+    juce::Component::SafePointer<juce::DialogWindow> syncWindow;
     juce::Viewport inspectorViewport;
     juce::TooltipWindow tooltips{this, 600};
 
@@ -145,6 +170,8 @@ private:
         addTrackButton{"+ Instrument"}, addRegionButton{"+ Region"}, addEventButton{"+ Event"},
         itemsButton{"Navigate"}, noteButton{"Notes"}, articulationButton{"Articulation"},
         slotButton{"Slots"}, zoomOutButton{"-"}, zoomInButton{"+"};
+    juce::TextButton syncButton{"Sync Points"}, frameBack{"<"}, frameForward{">"}, sourceCode{"--:--:--:--"};
+    juce::Slider pictureScrubber{juce::Slider::LinearHorizontal, juce::Slider::NoTextBox};
     std::array<juce::TextButton, 4> tabs{juce::TextButton{"Arrange"}, juce::TextButton{"Edit"},
                                          juce::TextButton{"Score"}, juce::TextButton{"Space"}};
     juce::Label nameLabel, timeLabel, clockLabel, statusLabel;

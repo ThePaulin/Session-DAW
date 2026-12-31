@@ -6,6 +6,7 @@
 #if SESSION_DAW_TESTS
 int runMilestoneTests(const juce::File& artifacts, bool liveAudio);
 int runMilestone2Tests(const juce::File& fixture, const juce::File& artifacts, bool benchmark);
+int runMilestone3Tests(const juce::File& clips, const juce::File& instrument, const juce::File& artifacts);
 #endif
 
 namespace {
@@ -27,6 +28,16 @@ public:
         const auto artifactsIndex = args.indexOf("--artifacts");
         const auto artifacts = artifactsIndex >= 0 && artifactsIndex + 1 < args.size()
             ? juce::File::getCurrentWorkingDirectory().getChildFile(args[artifactsIndex + 1]) : juce::File{};
+        if (args.contains("--verify-milestone-3")) {
+            const auto readPath = [&](const char* option) {
+                const auto i = args.indexOf(option);
+                return i >= 0 && i + 1 < args.size()
+                    ? juce::File::getCurrentWorkingDirectory().getChildFile(args[i + 1]) : juce::File{};
+            };
+            setApplicationReturnValue(runMilestone3Tests(readPath("--clips"), readPath("--instrument"), artifacts));
+            quit();
+            return;
+        }
         if (const auto test = args.indexOf("--verify-milestone-2"); test >= 0 && test + 1 < args.size()) {
             const auto fixture = juce::File::getCurrentWorkingDirectory().getChildFile(args[test + 1]);
             setApplicationReturnValue(runMilestone2Tests(fixture, artifacts, args.contains("--benchmark")));

@@ -3,7 +3,7 @@ name: Native build
 on:
   pull_request:
   push:
-    branches: [main, codex/milestone-1-verify, codex/milestone-2-verify]
+    branches: [main, codex/milestone-1-verify, codex/milestone-2-verify, codex/milestone-3-verify]
 
 permissions:
   contents: read
@@ -28,13 +28,22 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Provision FFmpeg for picture acceptance
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check imageio-ffmpeg==0.6.0
+          ffmpeg_path="$(python -c 'from imageio_ffmpeg import get_ffmpeg_exe; print(get_ffmpeg_exe())')"
+          echo "SESSION_DAW_FFMPEG=$ffmpeg_path" >> "$GITHUB_ENV"
       - name: Configure, build, and test
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: 4
         run: cmake --workflow --preset ${{ matrix.preset }}
       - name: Build Release for session benchmarks
-        if: github.ref == 'refs/heads/codex/milestone-2-verify'
+        if: github.ref == 'refs/heads/codex/milestone-2-verify' || github.ref == 'refs/heads/codex/milestone-3-verify'
         run: cmake --build build/${{ matrix.preset }} --config Release --parallel 4
       - name: Measure session benchmarks
         if: github.ref == 'refs/heads/codex/milestone-2-verify'
         run: ctest --test-dir build/${{ matrix.preset }} -C Release -R session_daw.milestone_2 -V --no-tests=error
+      - name: Verify Release picture and sync
+        if: github.ref == 'refs/heads/codex/milestone-3-verify'
+        run: ctest --test-dir build/${{ matrix.preset }} -C Release -R session_daw.milestone_3 -V --no-tests=error

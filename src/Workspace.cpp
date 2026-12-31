@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <numeric>
+#include <limits>
 #include <stdexcept>
 
 namespace daw {
@@ -350,6 +351,18 @@ Workspace::Workspace(File appData, bool useAudio)
         label->setBorderSize(BorderSize<int>{});
         addAndMakeVisible(*label);
     }
+    for (auto* control : std::array<Component*, 6>{&picturePreview, &pictureScrubber, &frameBack, &frameForward,
+                                                   &sourceCode, &syncButton})
+        addChildComponent(*control);
+    frameBack.setTooltip("Previous picture frame (Alt or Option + Left)");
+    frameForward.setTooltip("Next picture frame (Alt or Option + Right)");
+    sourceCode.setTooltip("Locate by source timecode");
+    pictureScrubber.setTitle("Scrub picture frames");
+    pictureScrubber.onValueChange = [this] { seekFrame(std::llround(pictureScrubber.getValue())); };
+    frameBack.onClick = [this] { stepPicture(-1); };
+    frameForward.onClick = [this] { stepPicture(1); };
+    sourceCode.onClick = [this] { locatePicture(); };
+    syncButton.onClick = [this] { showSync(); };
     nameLabel.setFont(ui::font(14, true));
     timeLabel.setFont(ui::font(15, true));
     clockLabel.setJustificationType(Justification::centredRight);
@@ -373,6 +386,9 @@ Workspace::Workspace(File appData, bool useAudio)
 
     timeline.select = [this](Selection item) { chooseSelection(item); };
     timeline.seek = [this](Tick tick) { seek(tick); };
+    timeline.scrubPicture = [this](Tick tick) { scrubPicture(tick); };
+    timeline.seekEvent = [this](const Event& event) { seekEvent(event); };
+    timeline.importPicture = [this] { importPicture(); };
     timeline.createRegion = [this](Id track, Tick tick) { addRegion(track, tick); };
     timeline.editRegion = [this](Region region) { updateRegion(std::move(region)); };
     timeline.createEvent = [this](Lane lane, Tick tick) { addEvent(lane, tick); };
@@ -416,13 +432,17 @@ Workspace::Workspace(File appData, bool useAudio)
         clockError = devices.initialiseWithDefaultDevices(0, 2);
         devices.addAudioCallback(&clock);
         startFrom(templates.defaultChoice());
-        startTimerHz(30);
+        startTimerHz(60);
     }
 }
 
 Workspace::~Workspace()
 {
     stopTimer();
+    if (syncWindow) {
+        syncWindow->getContentComponent()->setLookAndFeel(nullptr);
+        syncWindow->exitModalState(0);
+    }
     if (audioEnabled)
         devices.removeAudioCallback(&clock);
     closePatchEditor(false);
@@ -505,11 +525,23 @@ void Workspace::resized()
     }
     if (view == Timeline::View::edit || view == Timeline::View::arrange)
         place(slotButton, toolbar, 57);
+    if (view == Timeline::View::arrange)
+        place(syncButton, toolbar, 97);
 
     const int contentHeight = getHeight() - timelineY - statusHeight - 9;
     timeline.setBounds(frame, timelineY, workWidth, contentHeight);
-    inspectorViewport.setBounds(timeline.getRight() + frame, toolbarY + 8, inspectorWidth,
-                                contentHeight + timelineY - toolbarY - 8);
+    auto inspectorArea = Rectangle<int>(timeline.getRight() + frame, toolbarY + 8, inspectorWidth,
+                                         contentHeight + timelineY - toolbarY - 8);
+    if (picturePreview.isVisible()) {
+        picturePreview.setBounds(inspectorArea.removeFromTop(165));
+        auto controls = inspectorArea.removeFromTop(31).reduced(0, 2);
+        place(frameBack, controls, 31, 4);
+        place(frameForward, controls, 31, 5);
+        sourceCode.setBounds(controls.removeFromRight(107));
+        pictureScrubber.setBounds(controls.reduced(4, 0));
+        inspectorArea.removeFromTop(7);
+    }
+    inspectorViewport.setBounds(inspectorArea);
     if (inspector)
         inspector->layout(inspectorViewport.getWidth() - 10);
     statusLabel.setBounds(frame, getHeight() - statusHeight, getWidth() - frame * 2, statusHeight);
@@ -528,21 +560,23 @@ void Workspace::report(const Result& result, const String& message)
 
 void Workspace::timerCallback()
 {
-    const auto tick = currentTick();
     const auto reading = clock.read();
+    const auto seconds = transport.update(reading);
+    const auto tick = timing.tickAt(seconds);
+    const bool wrapped = transport.isPlaying() && tick < displayedTick;
     if (clock.setup() != audioSetup)
         synchroniseAudio();
     if (reading.audioActive != hadAudio) {
         hadAudio = reading.audioActive;
-        playback.setTransport(timing.secondsAt(tick), transport.isPlaying());
+        setPlaybackPosition(seconds, transport.isPlaying());
     }
-    if (reading.wallSeconds >= nextLookahead)
-        primePlayback(tick, transport.isPlaying());
+    if (wrapped || reading.wallSeconds >= nextLookahead)
+        primePlayback(tick, transport.isPlaying(), wrapped);
     if (instruments.service())
         playback.prepare(session(), timing, instruments.voices(), audioSetup);
     if (startDeadline != 0.0
         && (reading.wallSeconds >= startDeadline || !primePlayback(tick, true)))
-        startPlayback(tick, clock.read());
+        startPlayback(clock.read());
     playback.collect();
     if (slots)
         slots->refresh();
@@ -550,44 +584,89 @@ void Workspace::timerCallback()
         timeline.notes.repaint();
     if (tick == endOfTimeline && transport.isPlaying()) {
         transport.pause(reading);
-        playback.setTransport(timing.secondsAt(tick), false);
+        setPlaybackPosition(seconds, false);
         playButton.setButtonText("Play");
     }
-    if (tick != displayedTick) {
-        displayedTick = tick;
-        timeline.setPlayhead(tick, transport.isPlaying());
-        locateButton.setButtonText(transportPosition(timing, tick));
-        timeLabel.setText(timeLabelFor(timing.secondsAt(tick)), dontSendNotification);
-    }
+    displayPosition(seconds, transport.isPlaying(), wrapped);
     clockLabel.setText(reading.audioActive ? "Audio device clock" : String("System clock") + separator + "no audio device", dontSendNotification);
     clockLabel.setTooltip(clockError);
 }
 
 Tick Workspace::currentTick() { return timing.tickAt(transport.update(clock.read())); }
 
+void Workspace::setPlaybackPosition(double seconds, bool playing)
+{
+    auto loop = session().picture ? session().picture->playbackLoop() : TimeLoop{};
+    if (loop.enabled() && clock.read().audioActive) {
+        const auto rate = clock.setup().rate;
+        loop.in = std::round(loop.in * rate) / rate;
+        loop.out = std::round(loop.out * rate) / rate;
+    }
+    transport.setLoop(loop);
+    playback.setTransport(seconds, playing, loop);
+}
+
+void Workspace::displayPosition(double seconds, bool follow, bool discontinuity)
+{
+    const auto tick = timing.tickAt(seconds);
+    if (tick != displayedTick || follow || discontinuity) {
+        displayedTick = tick;
+        timeline.setPlayhead(tick, follow);
+        locateButton.setButtonText(transportPosition(timing, tick));
+        timeLabel.setText(timeLabelFor(seconds), dontSendNotification);
+    }
+    if (const auto& clip = session().picture) {
+        const auto sampleRounding = hadAudio && transport.isPlaying() ? 0.5 / clock.setup().rate : 0.0;
+        const auto frame = clip->displayedFrame(seconds + sampleRounding);
+        if (frame != requestedFrame || discontinuity || transport.isPlaying() != previewPlaying) {
+            previewPlaying = transport.isPlaying();
+            requestedFrame = frame;
+            if (pictureSource)
+                picturePreview.setMessage(frame ? "Decoding picture..." : "Playhead is outside picture.");
+            picturePreview.showFrame(frame, previewPlaying, discontinuity);
+            if (frame)
+                pictureScrubber.setValue(static_cast<double>(*frame), dontSendNotification);
+            sourceCode.setButtonText(frame ? asText(clip->timecodeAt(*frame)) : String::fromUTF8("—"));
+        }
+    }
+}
+
 void Workspace::seek(Tick tick, bool follow)
 {
-    tick = std::clamp<Tick>(tick, 0, endOfTimeline);
-    transport.seek(timing.secondsAt(tick), clock.read());
-    playback.setTransport(timing.secondsAt(tick), transport.isPlaying());
-    primePlayback(tick, transport.isPlaying() || startDeadline != 0.0, true);
-    displayedTick = tick;
-    timeline.setPlayhead(tick, follow);
-    locateButton.setButtonText(transportPosition(timing, tick));
-    timeLabel.setText(timeLabelFor(timing.secondsAt(tick)), dontSendNotification);
+    seekSeconds(timing.secondsAt(tick), follow);
+}
+
+void Workspace::seekSeconds(double seconds, bool follow)
+{
+    seconds = std::clamp(seconds, 0.0, timing.secondsAt(endOfTimeline));
+    const auto now = clock.read();
+    transport.seek(seconds, now);
+    setPlaybackPosition(seconds, transport.isPlaying());
+    primePlayback(timing.tickAt(seconds), transport.isPlaying() || startDeadline != 0.0, true);
+    displayPosition(seconds, follow, true);
+}
+
+void Workspace::seekEvent(const Event& event, bool follow)
+{
+    seekSeconds(eventSeconds(event, session(), timing), follow);
 }
 
 void Workspace::playPause()
 {
     const auto reading = clock.read();
-    auto tick = currentTick();
+    auto seconds = transport.update(reading);
+    auto tick = timing.tickAt(seconds);
     if (transport.isPlaying() || startDeadline != 0.0) {
         startDeadline = 0.0;
         transport.pause(reading);
-        playback.setTransport(timing.secondsAt(tick), false);
+        setPlaybackPosition(seconds, false);
         playButton.setButtonText("Play");
     } else {
-        if (tick == endOfTimeline) {
+        const auto loop = session().picture ? session().picture->playbackLoop() : TimeLoop{};
+        if (loop.enabled() && seconds >= loop.out) {
+            seekSeconds(loop.in, true);
+            tick = timing.tickAt(loop.in);
+        } else if (tick == endOfTimeline) {
             seek(0, true);
             tick = 0;
         }
@@ -595,17 +674,18 @@ void Workspace::playPause()
             startDeadline = reading.wallSeconds + 0.5;
             playButton.setButtonText("Preparing");
         } else {
-            startPlayback(tick, reading);
+            startPlayback(clock.read());
         }
     }
     timerCallback();
 }
 
-void Workspace::startPlayback(Tick tick, const ClockReading& reading)
+void Workspace::startPlayback(const ClockReading& reading)
 {
     startDeadline = 0.0;
+    const auto seconds = transport.update(reading);
     transport.play(reading);
-    playback.setTransport(timing.secondsAt(tick), true);
+    setPlaybackPosition(seconds, true);
     playButton.setButtonText("Pause");
 }
 
@@ -633,11 +713,21 @@ void Workspace::refresh()
     undoButton.setTooltip(asText(history.undoLabel()));
     redoButton.setTooltip(asText(history.redoLabel()));
     addRegionButton.setEnabled(session().selectedTrack() != 0);
+    syncButton.setVisible(view == Timeline::View::arrange);
+    syncButton.setEnabled(session().picture.has_value());
+    const bool showPreview = session().picture.has_value() || session().selection.kind == SelectionKind::picture;
+    for (auto* control : std::array<Component*, 5>{&picturePreview, &pictureScrubber, &frameBack, &frameForward, &sourceCode}) {
+        control->setVisible(showPreview);
+        control->setEnabled(session().picture.has_value());
+    }
+    if (const auto& picture = session().picture)
+        pictureScrubber.setRange(0, static_cast<double>(std::max<Frame>(1, picture->frames - 1)), 1);
     slotButton.setEnabled(session().selectedTrack() != 0);
     noteButton.setEnabled(session().selection.kind == SelectionKind::region);
     articulationButton.setEnabled(!session().noteSelection.empty());
     timeline.refresh();
     buildInspector();
+    resized();
 }
 
 void Workspace::chooseSelection(Selection item)
@@ -671,22 +761,44 @@ void Workspace::synchroniseAudio()
 bool Workspace::primePlayback(Tick tick, bool active, bool rearm)
 {
     nextLookahead = clock.read().wallSeconds + 0.25;
-    return active && instruments.prime(session(), timing, tick, rearm);
+    if (!active)
+        return false;
+    bool pending = instruments.prime(session(), timing, tick, rearm);
+    if (const auto& picture = session().picture) {
+        const auto loop = picture->playbackLoop();
+        const auto remaining = loop.out - timing.secondsAt(tick);
+        if (loop.enabled() && remaining > 0 && remaining < 0.6)
+            pending |= instruments.prime(session(), timing, timing.tickAt(loop.in), false);
+    }
+    return pending;
 }
 
 bool Workspace::edit(const std::string& label, const std::function<void(Session&)>& change)
 {
-    const auto at = currentTick();
+    const auto seconds = transport.update(clock.read());
+    const auto at = timing.tickAt(seconds);
     const auto oldEvents = session().events;
+    const auto oldPicture = session().picture;
     const auto problem = history.edit(label, change);
     if (!problem.empty()) {
         status(asText(problem), true);
         return false;
     }
-    if (session().events != oldEvents) {
+    const auto tempoChanged = [&] {
+        std::vector<Event> oldTempo, newTempo;
+        const auto tempo = [](const Event& event) { return event.lane == Lane::tempo; };
+        std::ranges::copy_if(oldEvents, std::back_inserter(oldTempo), tempo);
+        std::ranges::copy_if(session().events, std::back_inserter(newTempo), tempo);
+        return oldTempo != newTempo;
+    }();
+    if (session().events != oldEvents)
         timing = TimeMap(session());
+    if (session().picture != oldPicture)
+        refreshPictureSource();
+    if (tempoChanged)
         seek(at);
-    }
+    else if (session().picture != oldPicture)
+        seekSeconds(seconds);
     synchroniseAudio();
     refresh();
     status(asText(label));
@@ -695,12 +807,15 @@ bool Workspace::edit(const std::string& label, const std::function<void(Session&
 
 void Workspace::undo(bool redo)
 {
-    const auto at = currentTick();
+    const auto seconds = transport.update(clock.read());
+    const auto at = timing.tickAt(seconds);
+    const auto oldMusicalTime = timing.secondsAt(at);
     const auto label = redo ? history.redoLabel() : history.undoLabel();
     if (redo ? history.redo() : history.undo()) {
         timing = TimeMap(session());
+        refreshPictureSource();
         synchroniseAudio();
-        seek(at);
+        seekSeconds(timing.secondsAt(at) == oldMusicalTime ? seconds : timing.secondsAt(at));
         refresh();
         status((redo ? "Redid " : "Undid ") + asText(label));
     }
@@ -709,13 +824,21 @@ void Workspace::undo(bool redo)
 Session Workspace::snapshot()
 {
     auto result = session();
-    result.playhead = currentTick();
+    const auto seconds = transport.update(clock.read());
+    result.playhead = timing.tickAt(seconds);
+    if (result.picture)
+        result.playheadSeconds = std::min(seconds, timing.secondsAt(endOfTimeline));
+    else
+        result.playheadSeconds.reset();
     return result;
 }
 
 void Workspace::replace(Session incoming, File file, String name)
 {
     ++cueGeneration;
+    ++importRequest;
+    if (syncWindow)
+        syncWindow->exitModalState(0);
     closePatchEditor(false);
     if (slots)
         slots->setVisible(false);
@@ -729,7 +852,8 @@ void Workspace::replace(Session incoming, File file, String name)
     projectFile = std::move(file);
     cueName = std::move(name);
     playButton.setButtonText("Play");
-    seek(session().playhead, true);
+    refreshPictureSource();
+    seekSeconds(session().playheadSeconds.value_or(timing.secondsAt(session().playhead)), true);
     refresh();
     timeline.revealTrack(session().selectedTrack());
     timerCallback();
@@ -872,11 +996,22 @@ void Workspace::buildInspector()
         form.action("Duplicate", [this, region] { duplicateRegion(region.id); }, 1);
         form.action("Remove", [this] { removeSelected(); }, 1);
         form.action("Articulation Slots", [this, region] { showSlots(region.track); });
+    } else if (selected.kind == SelectionKind::picture) {
+        configurePicture(form);
     } else if (selected.kind == SelectionKind::conductor) {
         const auto event = *session().event(selected.id);
+        const auto resolved = eventTick(event, session(), timing);
         form.heading(ui::laneName(event.lane).toUpperCase(), ui::eventLabel(event),
-                     "Bar " + ui::positionLabel(timing, event.tick));
-        form.text("Position (bar.beat+ticks)", ui::positionLabel(timing, event.tick), !isInitial(event));
+                     event.frame ? "Source  " + asText(session().picture->timecodeAt(*event.frame))
+                                 : "Bar " + ui::positionLabel(timing, resolved));
+        form.text("Position (bar.beat+ticks)", ui::positionLabel(timing, resolved), !isInitial(event));
+        if (event.lane == Lane::marker && session().picture) {
+            const auto& picture = *session().picture;
+            form.choice("Marker anchor", {"Musical beat", "Picture frame"},
+                        event.frame ? "Picture frame" : "Musical beat");
+            const auto frame = event.frame ? event.frame : picture.displayedFrame(timing.secondsAt(event.tick));
+            form.text("Source timecode", frame ? asText(picture.timecodeAt(*frame)) : String{});
+        }
         if (event.lane == Lane::tempo)
             form.text("Tempo (BPM)", String(event.bpm, 12).trimCharactersAtEnd("0").trimCharactersAtEnd("."));
         else if (event.lane == Lane::meter)
@@ -890,12 +1025,22 @@ void Workspace::buildInspector()
             form.text("Marker name", asText(event.text));
         form.commit([this, event] {
             auto updated = event;
-            const auto position = ui::parsePosition(timing, inspector->get("Position (bar.beat+ticks)"));
-            if (!position) {
-                status("Enter a position such as 2.1.", true);
-                return;
+            if (event.lane == Lane::marker && session().picture && inspector->get("Marker anchor") == "Picture frame") {
+                updated.frame = session().picture->sourceFrame(inspector->get("Source timecode").toStdString());
+                if (!updated.frame) {
+                    status("Enter a source timecode within the picture.", true);
+                    return;
+                }
+                updated.tick = 0;
+            } else {
+                const auto position = ui::parsePosition(timing, inspector->get("Position (bar.beat+ticks)"));
+                if (!position) {
+                    status("Enter a position such as 2.1.", true);
+                    return;
+                }
+                updated.tick = *position;
+                updated.frame.reset();
             }
-            updated.tick = *position;
             if (event.lane == Lane::tempo) {
                 const auto bpm = decimalValue(inspector->get("Tempo (BPM)"));
                 if (!bpm) {
@@ -920,7 +1065,7 @@ void Workspace::buildInspector()
                 *std::ranges::find(cue.events, updated.id, &Event::id) = updated;
             });
         });
-        form.action("Go to Event", [this, event] { seek(event.tick, true); });
+        form.action("Go to Event", [this, event] { seekEvent(event); });
         form.action("Previous", [this, event] { navigateEvent(-1, event.lane); }, 1);
         form.action("Next", [this, event] { navigateEvent(1, event.lane); }, 1);
         if (!isInitial(event))
@@ -1038,6 +1183,57 @@ void Workspace::duplicateRegion(Id id)
     });
 }
 
+void Workspace::configurePicture(Inspector& form)
+{
+    const auto& clip = session().picture;
+    if (!clip) {
+        form.heading("VIDEO TRACK", "Picture", "H.264 MOV or MP4");
+        form.action("Import Picture", [this] { importPicture(); });
+        return;
+    }
+
+    const auto rate = clip->rate.denominator == 1 ? String(clip->rate.numerator)
+        : String(static_cast<double>(clip->rate.numerator) / clip->rate.denominator, 3).trimCharactersAtEnd("0");
+    form.heading("VIDEO TRACK", asText(clip->path).fromLastOccurrenceOf("/", false, false)
+                     .fromLastOccurrenceOf("\\", false, false),
+                 rate + " fps   " + String(clip->frames) + " frames");
+    form.text("Source start timecode", asText(clip->startTimecode));
+    form.text("Placement (signed frames)", String(clip->offset));
+    form.choice("Picture loop", {"Off", "On"}, clip->loop && clip->loop->enabled ? "On" : "Off");
+    form.text("Loop in (source frame)", clip->loop ? String(clip->loop->in) : String{});
+    form.text("Loop out (exclusive source frame)", clip->loop ? String(clip->loop->out) : String{});
+    form.commit([this] {
+        auto picture = *session().picture;
+        const auto timecode = inspector->get("Source start timecode").toStdString();
+        const auto offset = integerValue(inspector->get("Placement (signed frames)"));
+        const auto in = inspector->get("Loop in (source frame)");
+        const auto out = inspector->get("Loop out (exclusive source frame)");
+        const bool enabled = inspector->get("Picture loop") == "On";
+        if (!parseTimecode(picture.rate, timecode) || !offset) {
+            status("Enter a valid source timecode and a signed placement in whole frames.", true);
+            return;
+        }
+        picture.startTimecode = timecode;
+        picture.offset = *offset;
+        if (enabled || in.isNotEmpty() || out.isNotEmpty()) {
+            const auto start = in.isEmpty() ? std::optional<int>(std::max(0, -*offset)) : integerValue(in);
+            const auto end = out.isEmpty() ? std::optional<int>(static_cast<int>(picture.frames)) : integerValue(out);
+            if (!start || !end) {
+                status("Enter whole source frame numbers for loop in and out.", true);
+                return;
+            }
+            picture.loop = FrameLoop{*start, *end, enabled};
+        } else {
+            picture.loop.reset();
+        }
+        edit("Edit picture timing", [picture](Session& cue) { cue.picture = picture; });
+    });
+    form.action("Add Frame Marker", [this] { addPictureMarker(); });
+    form.action("Replace Picture", [this] { importPicture(); }, 1);
+    form.action("Relink Picture", [this] { importPicture(true); }, 1);
+    form.action("Remove Picture", [this] { removePicture(); });
+}
+
 void Workspace::addEvent(Lane lane, Tick tick)
 {
     if (lane == Lane::meter)
@@ -1092,6 +1288,8 @@ void Workspace::removeSelected()
             std::erase_if(cue.regions, [selected](const Region& item) { return item.id == selected.id; });
             cue.selection = {SelectionKind::track, track};
         });
+    } else if (selected.kind == SelectionKind::picture) {
+        removePicture();
     } else if (selected.kind == SelectionKind::conductor) {
         if (isInitial(*session().event(selected.id))) {
             status("The opening tempo, time signature and key signature are required.", true);
@@ -1106,24 +1304,27 @@ void Workspace::removeSelected()
 
 void Workspace::navigateEvent(int direction, std::optional<Lane> lane)
 {
-    auto tick = currentTick();
+    auto position = transport.update(clock.read());
     const auto selected = session().selection;
     const auto* chosen = selected.kind == SelectionKind::conductor ? session().event(selected.id) : nullptr;
     if (chosen && lane && chosen->lane == *lane && lane != Lane::marker)
-        tick = chosen->tick;
+        position = eventSeconds(*chosen, session(), timing);
     const Event* nearest = nullptr;
+    auto best = direction > 0 ? std::numeric_limits<double>::infinity() : -std::numeric_limits<double>::infinity();
     for (const auto& event : session().events) {
         if (lane && event.lane != *lane)
             continue;
-        if (direction > 0 && event.tick > tick) {
+        const auto seconds = eventSeconds(event, session(), timing);
+        if (seconds < 0 || seconds > timing.secondsAt(endOfTimeline))
+            continue;
+        if ((direction > 0 && seconds > position && seconds < best)
+            || (direction < 0 && seconds < position && seconds > best)) {
             nearest = &event;
-            break;
+            best = seconds;
         }
-        if (direction < 0 && event.tick < tick)
-            nearest = &event;
     }
     if (nearest) {
-        seek(nearest->tick, true);
+        seekEvent(*nearest);
         chooseSelection({SelectionKind::conductor, nearest->id});
     } else {
         status(direction > 0 ? "No later event on this conductor track." : "No earlier event on this conductor track.");
@@ -1370,6 +1571,8 @@ void Workspace::showAddEvent()
     PopupMenu popup;
     for (const auto lane : {Lane::tempo, Lane::meter, Lane::key, Lane::marker})
         popup.addItem(ui::laneName(lane), [this, lane] { addEvent(lane, currentTick()); });
+    if (session().picture)
+        popup.addItem("Frame-locked marker at playhead", [this] { addPictureMarker(); });
     menu(std::move(popup), addEventButton);
 }
 
@@ -1379,14 +1582,19 @@ void Workspace::showItems()
     const auto selected = session().selection;
     for (const auto lane : {Lane::tempo, Lane::meter, Lane::key, Lane::marker}) {
         PopupMenu events;
-        for (const auto& item : session().events) {
-            if (item.lane == lane) {
-                events.addItem(ui::positionLabel(timing, item.tick) + "   " + ui::eventLabel(item), true,
-                               selected == Selection{SelectionKind::conductor, item.id}, [this, item] {
-                    seek(item.tick, true);
-                    chooseSelection({SelectionKind::conductor, item.id});
-                });
-            }
+        std::vector<Event> ordered;
+        std::ranges::copy_if(session().events, std::back_inserter(ordered), [lane](const auto& item) { return item.lane == lane; });
+        std::stable_sort(ordered.begin(), ordered.end(), [this](const auto& a, const auto& b) {
+            return eventSeconds(a, session(), timing) < eventSeconds(b, session(), timing);
+        });
+        for (const auto& item : ordered) {
+            const auto position = item.frame ? asText(session().picture->timecodeAt(*item.frame))
+                : ui::positionLabel(timing, item.tick);
+            events.addItem(position + "   " + ui::eventLabel(item), true,
+                           selected == Selection{SelectionKind::conductor, item.id}, [this, item] {
+                seekEvent(item);
+                chooseSelection({SelectionKind::conductor, item.id});
+            });
         }
         popup.addSubMenu(ui::laneName(lane), events, events.getNumItems() != 0);
     }
@@ -1402,6 +1610,7 @@ void Workspace::showItems()
     }
     popup.addSeparator();
     popup.addSubMenu("MIDI Regions", regions, regions.getNumItems() > 0);
+    popup.addItem("Video Track", [this] { changeView(Timeline::View::arrange); chooseSelection({SelectionKind::picture, 0}); });
     menu(std::move(popup), itemsButton);
 }
 
@@ -1421,7 +1630,9 @@ bool Workspace::keyPressed(const KeyPress& key)
         }
     }
     const auto code = key.getKeyCode();
-    if (code == KeyPress::spaceKey)
+    if (session().picture && key.getModifiers().isAltDown() && (code == KeyPress::leftKey || code == KeyPress::rightKey))
+        stepPicture(code == KeyPress::leftKey ? -1 : 1);
+    else if (code == KeyPress::spaceKey)
         playPause();
     else if (code == KeyPress::homeKey)
         seek(0, true);
@@ -1792,7 +2003,7 @@ void Workspace::verifyInterface(const juce::File& artifacts)
         return MouseEvent(Desktop::getInstance().getMainMouseSource(), at, ModifierKeys::leftButtonModifier,
                           0, 0, 0, 0, 0, &timeline, &timeline, now, down, now, clicks, dragged);
     };
-    const float firstTrackY = static_cast<float>(timeline.laneBounds(Lane::marker).getBottom() + 42);
+    const float firstTrackY = static_cast<float>(timeline.laneBounds(Lane::marker).getBottom() + 79);
     const Point<float> create{224, firstTrackY};
     timeline.mouseDown(dragMouse(create, create, 2, false));
     timeline.mouseUp(dragMouse(create, create, 2, false));

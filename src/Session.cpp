@@ -83,6 +83,7 @@ bool Session::contains(Selection item) const
         case SelectionKind::track: return track(item.id) != nullptr;
         case SelectionKind::region: return region(item.id) != nullptr;
         case SelectionKind::conductor: return event(item.id) != nullptr;
+        case SelectionKind::picture: return item.id == 0;
     }
     return false;
 }
@@ -94,6 +95,9 @@ void Session::sortEvents() { std::ranges::sort(events, eventOrder); }
 
 std::string Session::validate() const
 {
+    if (picture)
+        if (const auto error = picture->validate(); !error.empty())
+            return error;
     if (nextId < 1 || nextId >= std::numeric_limits<Id>::max() / 2)
         return "The session ID counter is out of range.";
     std::set<Id> ids;
@@ -137,6 +141,9 @@ std::string Session::validate() const
     for (const auto& item : events) {
         if (!unique(item.id) || item.tick < 0 || item.tick >= endOfTimeline)
             return "A conductor event has an invalid ID or position.";
+        if (item.frame && (item.lane != Lane::marker || !picture || *item.frame < 0
+                           || *item.frame >= picture->frames))
+            return "A frame-locked marker must refer to a frame on the picture track.";
         if (item.lane != Lane::marker && !occupied.emplace(item.tick, item.lane).second)
             return "This conductor lane already has an event at that position.";
         switch (item.lane) {
@@ -174,7 +181,8 @@ std::string Session::validate() const
             || item.kind < ResourceKind::plugin || item.kind > ResourceKind::media)
             return "An external resource has an invalid name, type or instrument track.";
     }
-    if (!contains(selection) || playhead < 0 || playhead > endOfTimeline)
+    if (!contains(selection) || playhead < 0 || playhead > endOfTimeline
+        || (playheadSeconds && (!std::isfinite(*playheadSeconds) || *playheadSeconds < 0 || *playheadSeconds > 600000)))
         return "The saved selection or playhead is out of range.";
     const auto* selected = selection.kind == SelectionKind::region ? region(selection.id) : nullptr;
     std::set<Id> selectedIds;
@@ -187,7 +195,7 @@ std::string Session::validate() const
 bool Session::sameContent(const Session& other) const
 {
     return tracks == other.tracks && regions == other.regions && events == other.events
-        && resources == other.resources;
+        && resources == other.resources && picture == other.picture;
 }
 
 Session factoryOrchestra()
@@ -421,12 +429,22 @@ Tick TimeMap::nextBeat(Tick tick) const
     return tick + meter.beat - (tick - meter.tick) % meter.beat;
 }
 
+double eventSeconds(const Event& event, const Session& session, const TimeMap& timing)
+{
+    return event.frame && session.picture ? session.picture->secondsAt(*event.frame) : timing.secondsAt(event.tick);
+}
+
+Tick eventTick(const Event& event, const Session& session, const TimeMap& timing)
+{
+    return event.frame ? timing.tickAt(eventSeconds(event, session, timing)) : event.tick;
+}
+
 double Transport::update(ClockReading now)
 {
     if (playing) {
         const double elapsed = now.audioActive && previous.audioActive
             ? now.audioSeconds - previous.audioSeconds : now.wallSeconds - previous.wallSeconds;
-        position += std::max(0.0, elapsed);
+        position = loop.wrap(position + std::max(0.0, elapsed));
     }
     previous = now;
     return position;
