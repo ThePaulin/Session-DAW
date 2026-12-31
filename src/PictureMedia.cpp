@@ -166,10 +166,11 @@ Result probePicture(const File& file, PictureSource& source, const std::atomic_b
             // MOV/MP4 can round constant-rate frames to an incompatible timebase
             // (for example 23.976 fps at 90 kHz). Compare cumulative timestamps
             // to the ideal cadence and retain the actual integer PTS for seeking.
+            const auto roundingSlack = std::min(1.000001, period * 0.05);
             auto error = shortest > 0 ? std::max(std::abs(shortest - period), std::abs(longest - period)) : 0.0;
-            for (std::size_t i = 1; error < lowestError && i < timestamps.size(); ++i)
+            for (std::size_t i = 1; error <= roundingSlack && error < lowestError && i < timestamps.size(); ++i)
                 error = std::max(error, std::abs((timestamps[i] - timestamps.front()) - i * period));
-            if (error < lowestError) {
+            if (error <= roundingSlack && error < lowestError) {
                 lowestError = error;
                 rate = candidate;
             }

@@ -31,3 +31,14 @@ ctest --test-dir build/macos -C Release -R session_daw.milestone_3 --no-tests=er
 ```
 
 On Windows, substitute `build/windows`. Run `prototypes/picture_acceptance.py` with the built app, the compiled instrument fixture, and `--artifacts` followed by an output directory to capture Arrange and the proposal preview.
+
+## Local Release results
+
+All four native tests passed on an Apple M1 MacBook Air with 16 GiB RAM, macOS 26.6.1, Xcode 26.3 and FFmpeg 7.1. Each seek was measured from the desktop transport command to the preview receiving the decoded image, with its frame cache cleared before the request.
+
+| Rate | Cold seeks | Worst frame error | p95 |
+| --- | ---: | ---: | ---: |
+| 24 | 20 | 0 | 35.1 ms |
+| 25 | 20 | 0 | 38.5 ms |
+| 24000/1001 | 20 | 0 | 35.9 ms |
+| 30000/1001 drop-frame | 20 | 0 | 37.7 ms |
