@@ -29,6 +29,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Configure, build, and test
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: 4
         run: cmake --workflow --preset ${{ matrix.preset }}
       - name: Build Release for session benchmarks
         if: github.ref == 'refs/heads/codex/milestone-2-verify'

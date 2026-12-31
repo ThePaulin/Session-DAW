@@ -309,14 +309,14 @@ void Workspace::verifyMilestone2(const File& fixture, const File& artifacts, boo
         playback.setTransport(timing.secondsAt(position), true);
         playback.render(channels, 2, frames, audioSetup.rate);
     };
-    auto tone = [&](int pitch, int begin = 0, int end = frames) {
+    auto tone = [&](int pitch) {
         const auto phase = MathConstants<double>::twoPi * MidiMessage::getMidiNoteInHertz(pitch) / audioSetup.rate;
         double real = 0, imag = 0;
-        for (int index = begin; index < end; ++index) {
+        for (int index = 0; index < frames; ++index) {
             real += samples[index] * std::cos(index * phase);
             imag += samples[index] * std::sin(index * phase);
         }
-        return 2.0 * std::hypot(real, imag) / (end - begin);
+        return 2.0 * std::hypot(real, imag) / frames;
     };
     run(quarter / 2);
     check(tone(60) > 0.044 && tone(60) < 0.060 && tone(79) < 0.01, "Sustain receives the track expression value");
