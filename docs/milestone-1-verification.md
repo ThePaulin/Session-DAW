@@ -2,6 +2,12 @@
 
 Session DAW 0.2.0 provides the Arrange workspace, shared transport and conductor, and the first project and orchestra template formats. Edit, Score, and Space show the active session context and use the same conductor controls.
 
+## Results
+
+The macOS preset passed with Xcode 26.3 and CMake 3.31.6 on macOS 26.6.1 arm64. The same application passed the live Core Audio output clock check and rendered all four workspace views. Both opt-in Milestone 0 VST3 fixture tests also passed after the build changes.
+
+The Windows x64 preset configured, built, and passed `session_daw.milestone_1` with Visual Studio 2022 and MSVC 19.44. The job tested commit `556ce10`, which matches the locally verified app sources. [Windows acceptance job](https://github.com/ThePaulin/Session-DAW/actions/runs/52898670730/job/163767839193)
+
 ## Acceptance coverage
 
 | Exit gate | Evidence from `session_daw.milestone_1` |

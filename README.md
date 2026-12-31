@@ -2,7 +2,13 @@
 
 Session DAW is a desktop digital audio workstation for film composers and orchestrators on macOS and Windows. It is designed to keep writing to picture, editing MIDI, preparing a score, and mixing an orchestra in one lightweight session.
 
-## Workflow
+## Current build
+
+Milestone 1 opens a blank factory orchestra in Arrange. Edit the roster and MIDI regions, set tempo, time signature, key signature and markers, and save the cue as a `.sessiondaw` project. The conductor and transport carry across Arrange, Edit, Score and Space. Save reusable orchestra setups through **Templates**.
+
+See the [Milestone 1 verification record](docs/milestone-1-verification.md) for the exit gate and a walkthrough.
+
+## Planned workflow
 
 1. Start with a standard orchestra template. Customize the roster and assign VST instruments such as Kontakt to the articulation slots you need. Save the setup as a reusable template and optionally make it your default.
 2. Import picture, set its frame rate and start timecode, and mark dialogue, cuts, or other cue hits. Use the sync-point calculator to propose a tempo and meter map.
@@ -18,7 +24,7 @@ Session DAW is a desktop digital audio workstation for film composers and orches
 
 ## Build and test
 
-The Milestone 0 executable is a C++20 smoke target. It prints the project version and builds without third-party C++ libraries.
+Session DAW is a C++20 desktop app. CMake fetches JUCE 8.0.12 from a pinned source archive. An existing JUCE 8.0.12 checkout can be passed as `FETCHCONTENT_SOURCE_DIR_JUCE` for offline builds.
 
 Use CMake 3.25 or newer and run the workflow for your platform from the repository root. [CMake workflow presets](https://cmake.org/cmake/help/v3.25/manual/cmake-presets.7.html#workflow-preset)
 
@@ -27,8 +33,24 @@ Use CMake 3.25 or newer and run the workflow for your platform from the reposito
 | macOS | Xcode with its macOS SDK selected | `cmake --workflow --preset macos` |
 | Windows x64 | Visual Studio 2022 or Build Tools with the Desktop development with C++ workload and a Windows SDK | `cmake --workflow --preset windows` |
 
-Each workflow configures a project under `build/`, compiles the Debug executable, and runs the CTest smoke test. The GitHub Actions workflow uses the same presets.
+Each workflow configures a project under `build/`, builds the Debug app, and runs the Milestone 1 acceptance test with CTest. GitHub Actions uses the same presets.
+
+| Platform | Launch after building |
+| --- | --- |
+| macOS | `open "build/macos/session_daw_artefacts/Debug/Session DAW.app"` |
+| Windows x64 | `& "build/windows/session_daw_artefacts/Debug/Session DAW.exe"` in PowerShell |
+
+### Milestone 0 build verification
+
+GitHub Actions built commit `018c656` and passed `session_daw.smoke` on both platforms on December 30, 2026.
+
+| Platform | Toolchain | Result |
+| --- | --- | --- |
+| macOS 15 arm64 | Xcode 16.4 | [1 of 1 tests passed](https://github.com/ThePaulin/Session-DAW/actions/runs/52863405884/job/163650396982) |
+| Windows Server 2022 x64 | Visual Studio 2022, MSVC 19.44 | [1 of 1 tests passed](https://github.com/ThePaulin/Session-DAW/actions/runs/52863405884/job/163650396536) |
+
+A clean local build on macOS 26.6.1 arm64 with Xcode 26.3 and CMake 3.31.6 also passed. The executable printed `Session DAW 0.1.0`.
 
 ## Status
 
-Milestone 0 has started with the native build and test setup. Audio and MIDI I/O, plug-in hosting, video, and engraving are the remaining feasibility work.
+The [Milestone 0 verification record](docs/milestone-0-verification.md) covers the prototypes, benchmarks, initial platform decisions, and the manual Kontakt check.

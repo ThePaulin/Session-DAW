@@ -1,0 +1,155 @@
+name: Milestone 0 feasibility
+
+on:
+  push:
+    paths:
+      - '.github/workflows/feasibility.yml'
+      - 'CMakeLists.txt'
+      - 'prototypes/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare-draft:
+    if: github.ref == 'refs/heads/codex/milestone-0-installers'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Prepare the draft installer release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="milestone-0-installers-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" --draft --target "$GITHUB_SHA" \
+            --title "Milestone 0 Kontakt Test Installers" \
+            --notes "Development installers for macOS arm64 and Windows x64. See the milestone verification record for the manual Kontakt test steps."
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: ${{ matrix.name }}
+    needs: prepare-draft
+    if: ${{ !cancelled() && (needs.prepare-draft.result == 'success' || needs.prepare-draft.result == 'skipped') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            runner: macos-15
+            slug: macos-arm64
+            configure-flags: '-G Xcode -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0'
+          - name: Windows x64
+            runner: windows-2022
+            slug: windows-x64
+            configure-flags: '-G "Visual Studio 17 2022" -A x64'
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build the VST3 prototype and run CTest
+        shell: bash
+        run: |
+          cmake -S . -B build/prototype ${{ matrix.configure-flags }} -DSESSION_DAW_BUILD_VST3_PROTOTYPE=ON
+          cmake --build build/prototype --config Release --parallel 4
+          ctest --test-dir build/prototype -C Release --no-tests=error -V
+
+      - name: Verify decoded picture frames and engrave the score and part
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check imageio-ffmpeg==0.6.0
+          ffmpeg_path="$(python -c 'from imageio_ffmpeg import get_ffmpeg_exe; print(get_ffmpeg_exe())')"
+          python prototypes/picture_seek.py --ffmpeg "$ffmpeg_path" build/evidence/picture
+          npm --prefix build/notation-deps install --no-audit --no-fund --ignore-scripts --no-package-lock verovio@5.7.0
+          python prototypes/notation_fixture.py build/evidence/notation
+          node prototypes/notation_render.cjs build/evidence/notation build/notation-deps
+
+      - name: Package the manual Kontakt test app
+        run: cpack --config build/prototype/CPackConfig.cmake -C Release -B build/packages
+
+      - name: Verify the macOS package
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mount_dir="$(mktemp -d)"
+          hdiutil attach build/packages/*.dmg -nobrowse -readonly -mountpoint "$mount_dir"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          codesign --verify --deep --strict "$mount_dir/Session DAW Feasibility.app"
+          "$mount_dir/Session DAW Feasibility.app/Contents/MacOS/Session DAW Feasibility" --self-test
+
+      - name: Verify the Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $packages = @(Get-ChildItem build/packages/*.msi)
+          if ($packages.Count -ne 1) { throw 'Expected one Windows installer' }
+          $msi = '"' + $packages[0].FullName + '"'
+          $installLog = Join-Path $env:RUNNER_TEMP 'session-daw-msi.log'
+          $install = Start-Process msiexec.exe -Wait -PassThru -ArgumentList `
+            '/i', $msi, '/qn', '/norestart', '/L*v', ('"' + $installLog + '"')
+          if ($install.ExitCode -ne 0) {
+            if (Test-Path $installLog) { Get-Content $installLog -Tail 80 }
+            throw "MSI installation failed ($($install.ExitCode))"
+          }
+          try {
+            $app = Join-Path $env:ProgramFiles 'Session DAW Feasibility\Session DAW Feasibility.exe'
+            if (-not (Test-Path $app -PathType Leaf)) { throw 'Installed executable is missing' }
+            $test = Start-Process $app -Wait -PassThru -ArgumentList '--self-test'
+            if ($test.ExitCode -ne 0) { throw "Installed app failed its fixture test ($($test.ExitCode))" }
+          } finally {
+            $uninstall = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/x', $msi, '/qn', '/norestart'
+            if ($uninstall.ExitCode -ne 0) { throw "MSI uninstall failed ($($uninstall.ExitCode))" }
+          }
+          if (Test-Path $app) { throw 'Uninstall left the executable in place' }
+
+      - name: Attach the verified installer to the draft release
+        if: needs.prepare-draft.result == 'success'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.prepare-draft.outputs.tag }}
+        run: |
+          if [ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" != true ]; then
+            echo 'Expected an unpublished draft release' >&2
+            exit 1
+          fi
+
+          shopt -s nullglob
+          installers=(build/packages/*.dmg build/packages/*.msi)
+          if [ "${#installers[@]}" -ne 1 ]; then
+            echo 'Expected one verified installer' >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "${installers[0]}"
+          gh release view "$RELEASE_TAG" --json url,assets --jq '{url, assets: [.assets[].name]}'
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event.repository.private
+        with:
+          name: session-daw-feasibility-${{ matrix.slug }}
+          path: |
+            build/packages/*.dmg
+            build/packages/*.msi
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: milestone-0-evidence-${{ matrix.slug }}
+          path: |
+            build/evidence/picture/picture-results.json
+            build/evidence/notation/*.musicxml
+            build/evidence/notation/*.svg
+          if-no-files-found: error

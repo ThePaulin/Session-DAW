@@ -11,6 +11,10 @@ The milestones build from platform feasibility to an end-to-end film cue. Each e
 
 **Exit gate** — Both systems can build and run the prototypes. A Kontakt instance can recall a patch and play from MIDI, an effect can process the result, the picture prototype identifies the requested frame, and a chosen notation approach can produce a basic conductor score and part. Record the decisions, measured baselines, compatibility matrix, and open risks.
 
+See the [Milestone 0 verification record](milestone-0-verification.md) for results and the manual test procedure.
+
+The licensed macOS Kontakt check is deferred because Kontakt could not be installed on the test Mac. It stays open and does not gate Milestone 1. The licensed Windows check passed, with a save and recall responsiveness issue recorded for follow-up.
+
 ## 1. Session foundation and Arrange
 
 Depends on Milestone 0.
@@ -20,6 +24,8 @@ Depends on Milestone 0.
 - Ship the blank factory orchestra. Support templates-folder save and open, default selection, and restoring the factory default. Establish the placeholder and recovery behavior for unavailable external resources.
 
 **Exit gate** — Create a cue from the factory template, revise its roster, edit a region and a conductor event, and reopen it with the same timing and selection behavior. Save two independent user templates, change the default, and switch back to the permanently available factory blank. Verify conductor track visibility in all four views.
+
+See the [Milestone 1 verification record](milestone-1-verification.md) for results and the desktop walkthrough.
 
 ## 2. Edit, VST instrument slots, and note articulation
 
