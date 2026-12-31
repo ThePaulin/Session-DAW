@@ -80,8 +80,10 @@ Colour sectionColour(const std::string& section)
 }
 }
 
-Timeline::Timeline(const Session& document, const TimeMap& map) : session(document), timing(map)
+Timeline::Timeline(const Session& document, const TimeMap& map)
+    : notes(*this, document, map), session(document), timing(map)
 {
+    addChildComponent(notes);
     for (auto* bar : {&horizontal, &vertical}) {
         addAndMakeVisible(*bar);
         bar->setAutoHide(false);
@@ -106,6 +108,7 @@ void Timeline::refresh()
         contentHeight += trackHeight;
     }
     updateScrollbars();
+    notes.refresh();
     repaint();
 }
 
@@ -113,12 +116,15 @@ void Timeline::setView(View newView)
 {
     view = newView;
     vertical.setVisible(view == View::arrange);
+    notes.setVisible(view == View::edit);
+    notes.refresh();
     repaint();
 }
 
 void Timeline::setPlayhead(Tick position, bool follow)
 {
     playhead = position;
+    notes.setPlayhead(position);
     updateScrollbars();
     if (follow && (toX(position) < headerWidth || toX(position) > gridBounds().getRight() - 12))
         horizontal.setCurrentRangeStart(std::max(0.0, static_cast<double>(position) / quarter - 0.5));
@@ -134,6 +140,7 @@ void Timeline::zoom(double multiplier)
         horizontal.setCurrentRangeStart(std::max(0.0, static_cast<double>(playhead) / quarter
                                         - (x - headerWidth) / pixelsPerQuarter));
     repaint();
+    notes.repaint();
 }
 
 void Timeline::revealTrack(Id track)
@@ -158,11 +165,16 @@ Rectangle<int> Timeline::gridBounds() const
     return {headerWidth, 0, std::max(0, getWidth() - scrollbar - headerWidth), getHeight() - scrollbar};
 }
 
+int Timeline::editorLeft() const { return headerWidth; }
+
+void Timeline::drawEditorGrid(Graphics& g, Rectangle<int> bounds) const { paintGrid(g, bounds, false); }
+
 void Timeline::resized()
 {
     horizontal.setBounds(headerWidth, getHeight() - scrollbar, gridBounds().getWidth(), scrollbar);
     vertical.setBounds(getWidth() - scrollbar, rosterTop, scrollbar,
                        std::max(0, getHeight() - rosterTop - scrollbar));
+    notes.setBounds(0, rosterTop, gridBounds().getRight(), std::max(0, gridBounds().getBottom() - rosterTop));
     updateScrollbars();
 }
 
@@ -183,7 +195,7 @@ void Timeline::updateScrollbars()
     vertical.setCurrentRange(vertical.getCurrentRangeStart(), visible, dontSendNotification);
 }
 
-void Timeline::scrollBarMoved(ScrollBar*, double) { repaint(); }
+void Timeline::scrollBarMoved(ScrollBar*, double) { repaint(); notes.repaint(); }
 
 int Timeline::toX(Tick tick) const
 {
@@ -340,7 +352,10 @@ void Timeline::paint(Graphics& g)
         g.setColour(ui::line);
         g.drawHorizontalLine(bounds.getBottom() - 1, 0.0f, static_cast<float>(bounds.getRight()));
     }
-    if (view != View::arrange) {
+    if (view == View::edit) {
+        g.setColour(ui::panel);
+        g.fillRect(grid.withLeft(0).withTop(rosterTop));
+    } else if (view != View::arrange) {
         paintShell(g);
     } else {
         const auto list = grid.withTop(rosterTop).withLeft(0);
@@ -480,6 +495,10 @@ void Timeline::mouseDown(const MouseEvent& e)
     if (!row || row->track == 0)
         return;
     if (const auto* item = regionAt(e.getPosition())) {
+        if (e.getNumberOfClicks() > 1 && openRegion) {
+            openRegion(item->id);
+            return;
+        }
         const auto original = *item;
         const auto bounds = regionBounds(original, rosterTop + row->top - roundToInt(vertical.getCurrentRangeStart()));
         auto mode = DragMode::move;

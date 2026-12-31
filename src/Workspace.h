@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Project.h"
+#include "SlotEditor.h"
 #include "Timeline.h"
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -11,6 +12,8 @@ namespace daw {
 class DeviceClock final : public juce::AudioIODeviceCallback {
 public:
     ClockReading read() const;
+    AudioSetup setup() const;
+    Playback* engine{};
     void audioDeviceAboutToStart(juce::AudioIODevice*) override;
     void audioDeviceStopped() override;
     void audioDeviceIOCallbackWithContext(const float* const*, int, float* const*, int, int,
@@ -22,6 +25,8 @@ private:
 #endif
     std::atomic<std::int64_t> elapsedNanos{};
     std::atomic<bool> active{};
+    std::atomic<double> deviceRate{48000};
+    std::atomic<int> deviceBlock{256};
     std::int64_t baseNanos{}, samples{};
     double rate{};
 };
@@ -37,6 +42,7 @@ public:
 
 #if SESSION_DAW_TESTS
     void verifyInterface(const juce::File& artifacts);
+    void verifyMilestone2(const juce::File& instrument, const juce::File& artifacts, bool benchmark);
 #endif
 
 private:
@@ -44,9 +50,11 @@ private:
     using FileAction = std::function<void(const juce::File&)>;
     struct Inspector;
     class Theme;
+    class PatchWindow;
 
     void timerCallback() override;
     void buildInspector();
+    void buildNoteInspector(Inspector&, const Region&);
     void refresh();
     void status(const juce::String&, bool error = false);
     void report(const juce::Result&, const juce::String& message);
@@ -54,6 +62,19 @@ private:
     bool edit(const std::string&, const std::function<void(Session&)>&);
     void undo(bool redo);
     void chooseSelection(Selection);
+    void chooseNotes(std::vector<Id>);
+    void assignArticulation(Articulation);
+    void showArticulations();
+    void showSlots(Id track);
+    void chooseInstrument(Route, juce::Component&);
+    void scanInstrument(Route, const juce::File&);
+    void applyInstrument(Route, const juce::PluginDescription&);
+    void setPatch(Route, std::optional<Patch>, const std::string& label);
+    void openPatchEditor(Route);
+    void closePatchEditor(bool saveState);
+    void synchroniseAudio();
+    bool primePlayback(Tick, bool active, bool rearm = false);
+    void startPlayback(Tick, const ClockReading&);
     void changeView(Timeline::View);
     void navigateEvent(int direction, std::optional<Lane> lane = Lane::marker);
     void locate();
@@ -95,7 +116,10 @@ private:
     Session saved = session();
     TimeMap timing{session()};
     Timeline timeline{session(), timing};
+    InstrumentHost instruments;
+    Playback playback;
     DeviceClock clock;
+    AudioSetup audioSetup;
     juce::AudioDeviceManager devices;
     Transport transport;
     Timeline::View view{Timeline::View::arrange};
@@ -104,8 +128,13 @@ private:
     juce::String cueName{"Untitled Cue"};
     juce::String clockError;
     bool audioEnabled{};
+    bool hadAudio{};
+    double nextLookahead{}, startDeadline{};
+    std::uint64_t cueGeneration{};
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<Inspector> inspector;
+    std::unique_ptr<SlotEditor> slots;
+    std::unique_ptr<PatchWindow> patchEditor;
     juce::Viewport inspectorViewport;
     juce::TooltipWindow tooltips{this, 600};
 
@@ -114,7 +143,8 @@ private:
         startButton{"|<"}, previousButton{"< Marker"}, nextButton{"Marker >"},
         locateButton{"1.1"}, undoButton{"Undo"}, redoButton{"Redo"},
         addTrackButton{"+ Instrument"}, addRegionButton{"+ Region"}, addEventButton{"+ Event"},
-        itemsButton{"Navigate"}, zoomOutButton{"-"}, zoomInButton{"+"};
+        itemsButton{"Navigate"}, noteButton{"Notes"}, articulationButton{"Articulation"},
+        slotButton{"Slots"}, zoomOutButton{"-"}, zoomInButton{"+"};
     std::array<juce::TextButton, 4> tabs{juce::TextButton{"Arrange"}, juce::TextButton{"Edit"},
                                          juce::TextButton{"Score"}, juce::TextButton{"Space"}};
     juce::Label nameLabel, timeLabel, clockLabel, statusLabel;

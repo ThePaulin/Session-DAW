@@ -103,12 +103,17 @@ ClockReading DeviceClock::read() const
 
 void DeviceClock::audioDeviceAboutToStart(AudioIODevice* device)
 {
+    deviceBlock.store(std::max(1, device->getCurrentBufferSizeSamples()));
     reset(device->getCurrentSampleRate());
 }
+
+AudioSetup DeviceClock::setup() const { return {deviceRate.load(), deviceBlock.load()}; }
 
 void DeviceClock::reset(double sampleRate)
 {
     rate = sampleRate;
+    if (rate > 0)
+        deviceRate.store(rate);
     baseNanos = elapsedNanos.load(std::memory_order_relaxed);
     samples = 0;
     active.store(rate > 0, std::memory_order_release);
@@ -119,9 +124,12 @@ void DeviceClock::audioDeviceStopped() { active.store(false, std::memory_order_r
 void DeviceClock::audioDeviceIOCallbackWithContext(const float* const*, int, float* const* output,
                                                    int channels, int frames, const AudioIODeviceCallbackContext&)
 {
-    for (int channel = 0; channel < channels; ++channel)
-        if (output[channel] != nullptr)
-            std::fill_n(output[channel], frames, 0.0f);
+    if (engine && rate > 0)
+        engine->render(output, channels, frames, rate);
+    else
+        for (int channel = 0; channel < channels; ++channel)
+            if (output[channel] != nullptr)
+                std::fill_n(output[channel], frames, 0.0f);
     if (rate > 0) {
         samples += frames;
         elapsedNanos.store(baseNanos + std::llround(samples * 1.0e9 / rate), std::memory_order_relaxed);
@@ -305,6 +313,25 @@ private:
     }
 };
 
+class Workspace::PatchWindow final : public DocumentWindow {
+public:
+    PatchWindow(Route selected, std::shared_ptr<PluginVoice> instance, AudioProcessorEditor* editor, Action close)
+        : DocumentWindow(instance->plugin->getName(), ui::panel, DocumentWindow::closeButton),
+          route(selected), voice(std::move(instance)), onClose(std::move(close))
+    {
+        setUsingNativeTitleBar(true);
+        setResizable(editor->isResizable(), false);
+        setContentOwned(editor, true);
+        centreAroundComponent(nullptr, getWidth(), getHeight());
+        setVisible(true);
+    }
+    ~PatchWindow() override { clearContentComponent(); }
+    void closeButtonPressed() override { MessageManager::callAsync(onClose); }
+    Route route;
+    std::shared_ptr<PluginVoice> voice;
+    Action onClose;
+};
+
 Workspace::Workspace(File appData, bool useAudio)
     : theme(std::make_unique<Theme>()), templates(std::move(appData)), audioEnabled(useAudio)
 {
@@ -313,7 +340,7 @@ Workspace::Workspace(File appData, bool useAudio)
     for (auto* button : {&newButton, &openButton, &saveButton, &templatesButton, &resourcesButton,
                          &playButton, &startButton, &previousButton, &nextButton, &locateButton,
                          &undoButton, &redoButton, &addTrackButton, &addRegionButton, &addEventButton,
-                         &itemsButton, &zoomOutButton, &zoomInButton})
+                         &itemsButton, &noteButton, &articulationButton, &slotButton, &zoomOutButton, &zoomInButton})
         addAndMakeVisible(*button);
     for (std::size_t index = 0; index < tabs.size(); ++index) {
         addAndMakeVisible(tabs[index]);
@@ -349,6 +376,19 @@ Workspace::Workspace(File appData, bool useAudio)
     timeline.createRegion = [this](Id track, Tick tick) { addRegion(track, tick); };
     timeline.editRegion = [this](Region region) { updateRegion(std::move(region)); };
     timeline.createEvent = [this](Lane lane, Tick tick) { addEvent(lane, tick); };
+    timeline.openRegion = [this](Id id) {
+        chooseSelection({SelectionKind::region, id});
+        changeView(Timeline::View::edit);
+        seek(session().region(id)->start, true);
+    };
+    timeline.notes.edit = [this](const auto& label, const auto& change) { return edit(label, change); };
+    timeline.notes.select = [this](auto ids) { chooseNotes(std::move(ids)); };
+    timeline.notes.unavailable = [this](Route route) {
+        return instruments.info(route).status == SlotStatus::unavailable;
+    };
+    noteButton.onClick = [this] { timeline.notes.showActions(noteButton); };
+    articulationButton.onClick = [this] { showArticulations(); };
+    slotButton.onClick = [this] { showSlots(session().selectedTrack()); };
     newButton.onClick = [this] { protectEdits([this] { startFrom(templates.defaultChoice()); }); };
     openButton.onClick = [this] { open(); };
     saveButton.onClick = [this] { save(); };
@@ -372,6 +412,7 @@ Workspace::Workspace(File appData, bool useAudio)
     setSize(1280, 800);
     replace(factoryOrchestra());
     if (audioEnabled) {
+        clock.engine = &playback;
         clockError = devices.initialiseWithDefaultDevices(0, 2);
         devices.addAudioCallback(&clock);
         startFrom(templates.defaultChoice());
@@ -384,6 +425,8 @@ Workspace::~Workspace()
     stopTimer();
     if (audioEnabled)
         devices.removeAudioCallback(&clock);
+    closePatchEditor(false);
+    slots.reset();
     inspectorViewport.setViewedComponent(nullptr, false);
     setLookAndFeel(nullptr);
 }
@@ -456,6 +499,12 @@ void Workspace::resized()
     zoomInButton.setBounds(toolbar.removeFromRight(29));
     toolbar.removeFromRight(6);
     zoomOutButton.setBounds(toolbar.removeFromRight(29));
+    if (view == Timeline::View::edit) {
+        place(noteButton, toolbar, 64);
+        place(articulationButton, toolbar, 95);
+    }
+    if (view == Timeline::View::edit || view == Timeline::View::arrange)
+        place(slotButton, toolbar, 57);
 
     const int contentHeight = getHeight() - timelineY - statusHeight - 9;
     timeline.setBounds(frame, timelineY, workWidth, contentHeight);
@@ -481,8 +530,27 @@ void Workspace::timerCallback()
 {
     const auto tick = currentTick();
     const auto reading = clock.read();
+    if (clock.setup() != audioSetup)
+        synchroniseAudio();
+    if (reading.audioActive != hadAudio) {
+        hadAudio = reading.audioActive;
+        playback.setTransport(timing.secondsAt(tick), transport.isPlaying());
+    }
+    if (reading.wallSeconds >= nextLookahead)
+        primePlayback(tick, transport.isPlaying());
+    if (instruments.service())
+        playback.prepare(session(), timing, instruments.voices(), audioSetup);
+    if (startDeadline != 0.0
+        && (reading.wallSeconds >= startDeadline || !primePlayback(tick, true)))
+        startPlayback(tick, clock.read());
+    playback.collect();
+    if (slots)
+        slots->refresh();
+    if (view == Timeline::View::edit)
+        timeline.notes.repaint();
     if (tick == endOfTimeline && transport.isPlaying()) {
         transport.pause(reading);
+        playback.setTransport(timing.secondsAt(tick), false);
         playButton.setButtonText("Play");
     }
     if (tick != displayedTick) {
@@ -501,6 +569,8 @@ void Workspace::seek(Tick tick, bool follow)
 {
     tick = std::clamp<Tick>(tick, 0, endOfTimeline);
     transport.seek(timing.secondsAt(tick), clock.read());
+    playback.setTransport(timing.secondsAt(tick), transport.isPlaying());
+    primePlayback(tick, transport.isPlaying() || startDeadline != 0.0, true);
     displayedTick = tick;
     timeline.setPlayhead(tick, follow);
     locateButton.setButtonText(transportPosition(timing, tick));
@@ -509,15 +579,34 @@ void Workspace::seek(Tick tick, bool follow)
 
 void Workspace::playPause()
 {
-    if (transport.isPlaying())
-        transport.pause(clock.read());
-    else {
-        if (currentTick() == endOfTimeline)
+    const auto reading = clock.read();
+    auto tick = currentTick();
+    if (transport.isPlaying() || startDeadline != 0.0) {
+        startDeadline = 0.0;
+        transport.pause(reading);
+        playback.setTransport(timing.secondsAt(tick), false);
+        playButton.setButtonText("Play");
+    } else {
+        if (tick == endOfTimeline) {
             seek(0, true);
-        transport.play(clock.read());
+            tick = 0;
+        }
+        if (primePlayback(tick, true, true)) {
+            startDeadline = reading.wallSeconds + 0.5;
+            playButton.setButtonText("Preparing");
+        } else {
+            startPlayback(tick, reading);
+        }
     }
-    playButton.setButtonText(transport.isPlaying() ? "Pause" : "Play");
     timerCallback();
+}
+
+void Workspace::startPlayback(Tick tick, const ClockReading& reading)
+{
+    startDeadline = 0.0;
+    transport.play(reading);
+    playback.setTransport(timing.secondsAt(tick), true);
+    playButton.setButtonText("Pause");
 }
 
 void Workspace::changeView(Timeline::View selected)
@@ -528,6 +617,10 @@ void Workspace::changeView(Timeline::View selected)
     timeline.setView(view);
     addTrackButton.setVisible(view == Timeline::View::arrange);
     addRegionButton.setVisible(view == Timeline::View::arrange);
+    for (auto* button : {&noteButton, &articulationButton})
+        button->setVisible(view == Timeline::View::edit);
+    slotButton.setVisible(view == Timeline::View::edit || view == Timeline::View::arrange);
+    refresh();
     resized();
 }
 
@@ -540,6 +633,9 @@ void Workspace::refresh()
     undoButton.setTooltip(asText(history.undoLabel()));
     redoButton.setTooltip(asText(history.redoLabel()));
     addRegionButton.setEnabled(session().selectedTrack() != 0);
+    slotButton.setEnabled(session().selectedTrack() != 0);
+    noteButton.setEnabled(session().selection.kind == SelectionKind::region);
+    articulationButton.setEnabled(!session().noteSelection.empty());
     timeline.refresh();
     buildInspector();
 }
@@ -549,9 +645,33 @@ void Workspace::chooseSelection(Selection item)
     if (session().selection == item)
         return;
     history.select(item);
-    addRegionButton.setEnabled(session().selectedTrack() != 0);
-    timeline.repaint();
+    refresh();
+}
+
+void Workspace::chooseNotes(std::vector<Id> ids)
+{
+    history.selectNotes(std::move(ids));
+    articulationButton.setEnabled(!session().noteSelection.empty());
+    timeline.notes.repaint();
     buildInspector();
+}
+
+void Workspace::synchroniseAudio()
+{
+    audioSetup = clock.setup();
+    instruments.synchronise(session(), audioSetup);
+    if (patchEditor && !instruments.voices().contains(patchEditor->route))
+        closePatchEditor(false);
+    playback.prepare(session(), timing, instruments.voices(), audioSetup);
+    nextLookahead = 0;
+    if (slots)
+        slots->refresh();
+}
+
+bool Workspace::primePlayback(Tick tick, bool active, bool rearm)
+{
+    nextLookahead = clock.read().wallSeconds + 0.25;
+    return active && instruments.prime(session(), timing, tick, rearm);
 }
 
 bool Workspace::edit(const std::string& label, const std::function<void(Session&)>& change)
@@ -567,6 +687,7 @@ bool Workspace::edit(const std::string& label, const std::function<void(Session&
         timing = TimeMap(session());
         seek(at);
     }
+    synchroniseAudio();
     refresh();
     status(asText(label));
     return true;
@@ -578,6 +699,7 @@ void Workspace::undo(bool redo)
     const auto label = redo ? history.redoLabel() : history.undoLabel();
     if (redo ? history.redo() : history.undo()) {
         timing = TimeMap(session());
+        synchroniseAudio();
         seek(at);
         refresh();
         status((redo ? "Redid " : "Undid ") + asText(label));
@@ -593,10 +715,17 @@ Session Workspace::snapshot()
 
 void Workspace::replace(Session incoming, File file, String name)
 {
+    ++cueGeneration;
+    closePatchEditor(false);
+    if (slots)
+        slots->setVisible(false);
+    instruments.reset();
+    startDeadline = 0.0;
     transport.pause(clock.read());
     history.replace(std::move(incoming));
     saved = session();
     timing = TimeMap(session());
+    synchroniseAudio();
     projectFile = std::move(file);
     cueName = std::move(name);
     playButton.setButtonText("Play");
@@ -608,6 +737,7 @@ void Workspace::replace(Session incoming, File file, String name)
 
 bool Workspace::saveProject(const File& file)
 {
+    closePatchEditor(true);
     const auto result = writeDocument(file, snapshot(), DocumentKind::project);
     report(result, "Saved " + file.getFileName());
     if (result.failed())
@@ -703,7 +833,11 @@ void Workspace::buildInspector()
         form.action("Move Down", [this, track] { moveTrack(track.id, 1); }, 1);
         form.action("Duplicate", [this, track] { duplicateTrack(track.id); }, 1);
         form.action("Remove", [this] { removeSelected(); }, 1);
+        form.action("Articulation Slots", [this, track] { showSlots(track.id); });
         form.action("Add MIDI Region", [this, track] { addRegion(track.id, currentTick()); });
+    } else if (selected.kind == SelectionKind::region && view == Timeline::View::edit
+               && !session().noteSelection.empty()) {
+        buildNoteInspector(form, *session().region(selected.id));
     } else if (selected.kind == SelectionKind::region) {
         const auto region = *session().region(selected.id);
         form.heading("MIDI REGION", asText(region.name), asText(session().track(region.track)->name));
@@ -737,6 +871,7 @@ void Workspace::buildInspector()
         form.action("Go to Start", [this, region] { seek(region.start, true); });
         form.action("Duplicate", [this, region] { duplicateRegion(region.id); }, 1);
         form.action("Remove", [this] { removeSelected(); }, 1);
+        form.action("Articulation Slots", [this, region] { showSlots(region.track); });
     } else if (selected.kind == SelectionKind::conductor) {
         const auto event = *session().event(selected.id);
         form.heading(ui::laneName(event.lane).toUpperCase(), ui::eventLabel(event),
@@ -840,6 +975,10 @@ void Workspace::duplicateTrack(Id id)
             if (region.track == id) {
                 region.id = cue.allocateId();
                 region.track = copy.id;
+                for (auto& note : region.notes)
+                    note.id = cue.allocateId();
+                for (auto& point : region.controllers)
+                    point.id = cue.allocateId();
                 cue.regions.push_back(std::move(region));
             }
         }
@@ -890,6 +1029,10 @@ void Workspace::duplicateRegion(Id id)
         copy.id = cue.allocateId();
         copy.start += copy.length;
         copy.name += " Copy";
+        for (auto& note : copy.notes)
+            note.id = cue.allocateId();
+        for (auto& point : copy.controllers)
+            point.id = cue.allocateId();
         cue.regions.push_back(copy);
         cue.selection = {SelectionKind::region, copy.id};
     });
@@ -1008,6 +1151,7 @@ void Workspace::locate()
 
 void Workspace::protectEdits(Action proceed)
 {
+    closePatchEditor(true);
     if (saved.sameContent(session())) {
         proceed();
         return;
@@ -1130,6 +1274,7 @@ void Workspace::showTemplates()
 
 void Workspace::saveTemplate()
 {
+    closePatchEditor(true);
     if (const auto result = templates.folder().createDirectory(); result.failed()) {
         report(result, {});
         return;
@@ -1262,6 +1407,8 @@ void Workspace::showItems()
 
 bool Workspace::keyPressed(const KeyPress& key)
 {
+    if (view == Timeline::View::edit && timeline.notes.command(key))
+        return true;
     const auto letter = CharacterFunctions::toLowerCase(key.getTextCharacter());
     if (key.getModifiers().isCommandDown()) {
         switch (letter) {
@@ -1283,6 +1430,331 @@ bool Workspace::keyPressed(const KeyPress& key)
     else
         return false;
     return true;
+}
+
+void Workspace::buildNoteInspector(Inspector& form, const Region& region)
+{
+    const auto count = session().noteSelection.size();
+    const auto first = *std::ranges::find(region.notes, session().noteSelection.front(), &Note::id);
+    const auto track = session().track(region.track);
+    const auto single = count == 1;
+    const auto current = instruments.info({region.track, first.articulation});
+    const auto articulation = asText(std::string(articulationName(first.articulation)));
+    form.heading("NOTE EDITOR", single ? MidiMessage::getMidiNoteName(first.pitch, true, true, 4) : String(count) + " notes",
+        single ? articulation + separator + slotStatusName(current.status) : asText(track->name));
+    if (single) {
+        form.text("Start (bar.beat+ticks)", ui::positionLabel(timing, region.start + first.start));
+        form.text("Length (quarter notes)", durationLabel(first.length));
+        form.text("Sounding pitch (MIDI)", String(first.pitch));
+    }
+    form.text("Velocity (1-127)", single ? String(first.velocity) : String{});
+    form.commit([this, regionId = region.id, first, single] {
+        const auto* original = session().region(regionId);
+        if (!original)
+            return;
+        const auto velocity = integerValue(inspector->get("Velocity (1-127)"));
+        auto adjusted = first;
+        if (!velocity || *velocity < 1 || *velocity > 127) {
+            status("Enter a velocity from 1 to 127.", true);
+            return;
+        }
+        if (single) {
+            const auto start = ui::parsePosition(timing, inspector->get("Start (bar.beat+ticks)"));
+            const auto length = durationValue(inspector->get("Length (quarter notes)"));
+            const auto pitch = integerValue(inspector->get("Sounding pitch (MIDI)"));
+            if (!start || !length || !pitch || *pitch < 0 || *pitch > 127
+                || *start < original->start || *start >= original->start + original->length
+                || *length > original->start + original->length - *start) {
+                status("Enter a valid pitch and a position and length inside this MIDI region.", true);
+                return;
+            }
+            adjusted.start = *start - original->start;
+            adjusted.length = *length;
+            adjusted.pitch = *pitch;
+        }
+        adjusted.velocity = *velocity;
+        edit(single ? "Edit note" : "Edit selected velocities", [regionId, adjusted, single](Session& cue) {
+            auto& item = *std::ranges::find(cue.regions, regionId, &Region::id);
+            for (auto& note : item.notes)
+                if (std::ranges::find(cue.noteSelection, note.id) != cue.noteSelection.end()) {
+                    if (single)
+                        note = adjusted;
+                    else
+                        note.velocity = adjusted.velocity;
+                }
+        });
+    });
+    form.action("Assign Articulation", [this] { showArticulations(); });
+    form.action("Articulation Slots", [this, trackId = region.track] { showSlots(trackId); });
+    if (current.detail.isNotEmpty())
+        form.action("Show Patch Status", [this, trackId = region.track] { showSlots(trackId); });
+}
+
+void Workspace::showArticulations()
+{
+    const auto trackId = session().selectedTrack();
+    const auto* track = session().track(trackId);
+    if (!track || session().noteSelection.empty())
+        return;
+    PopupMenu catalog;
+    catalog.addSectionHeader("Assign to selected notes");
+    for (int index = 0; index < static_cast<int>(Articulation::count); ++index) {
+        const auto articulation = static_cast<Articulation>(index);
+        auto title = asText(std::string(articulationName(articulation)));
+        title += separator + slotStatusName(instruments.info({trackId, articulation}).status);
+        if (!articulationApplies(*track, articulation))
+            title += separator + "Atypical";
+        catalog.addItem(title, [this, articulation] { assignArticulation(articulation); });
+    }
+    menu(std::move(catalog), articulationButton);
+}
+
+void Workspace::assignArticulation(Articulation articulation)
+{
+    if (session().noteSelection.empty() || session().selection.kind != SelectionKind::region)
+        return;
+    const auto id = session().selection.id;
+    const Route route{session().selectedTrack(), articulation};
+    if (!edit("Assign " + std::string(articulationName(articulation)), [id, articulation](Session& cue) {
+        auto& region = *std::ranges::find(cue.regions, id, &Region::id);
+        for (auto& note : region.notes)
+            if (std::ranges::find(cue.noteSelection, note.id) != cue.noteSelection.end())
+                note.articulation = articulation;
+    }))
+        return;
+    instruments.request(route, true);
+    const auto info = instruments.info(route);
+    status(asText(std::string(articulationName(articulation))) + separator
+           + (info.detail.isEmpty() ? slotStatusName(info.status) : info.detail),
+           info.status == SlotStatus::unavailable);
+    buildInspector();
+}
+
+void Workspace::showSlots(Id trackId)
+{
+    const auto* track = session().track(trackId);
+    if (!track)
+        return;
+    if (!slots) {
+        slots = std::make_unique<SlotEditor>(session(), instruments, *theme);
+        slots->assign = [this](auto route, auto& anchor) { chooseInstrument(route, anchor); };
+        slots->activate = [this](Route route) { instruments.request(route, true); slots->refresh(); };
+        slots->deactivate = [this](Route route) {
+            if (patchEditor && patchEditor->route == route)
+                closePatchEditor(true);
+            instruments.deactivate(route);
+            playback.prepare(session(), timing, instruments.voices(), audioSetup);
+            slots->refresh();
+        };
+        slots->openEditor = [this](Route route) { openPatchEditor(route); };
+        slots->remove = [this](Route route) { setPatch(route, {}, "Remove VST3 patch"); };
+        slots->linkLibrary = [this](Route route) {
+            const auto generation = cueGeneration;
+            chooseFile("Locate Sample Library", File::getSpecialLocation(File::userHomeDirectory), "*",
+                       FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories
+                           | FileBrowserComponent::canSelectFiles,
+                       [this, route, generation](const File& path) {
+                           const auto* track = session().track(route.track);
+                           if (generation != cueGeneration || !track)
+                               return;
+                           if (const auto* previous = patchFor(*track, route.articulation)) {
+                               auto patch = *previous;
+                               patch.libraryPath = path.getFullPathName().toStdString();
+                               setPatch(route, std::move(patch), "Relink sample library");
+                               instruments.request(route, true);
+                           }
+                       });
+        };
+        slots->clearLibrary = [this](Route route) {
+            if (const auto* track = session().track(route.track)) {
+                if (const auto* previous = patchFor(*track, route.articulation)) {
+                    auto patch = *previous;
+                    patch.libraryPath.clear();
+                    setPatch(route, std::move(patch), "Clear sample library link");
+                }
+            }
+        };
+        slots->routing = [this](Route route, int channel, int expression, int modulation) {
+            if (const auto* track = session().track(route.track)) {
+                if (const auto* previous = patchFor(*track, route.articulation)) {
+                    auto patch = *previous;
+                    patch.channel = channel;
+                    patch.expression = expression;
+                    patch.modulation = modulation;
+                    setPatch(route, std::move(patch), "Set patch MIDI routing");
+                }
+            }
+        };
+    }
+    Articulation articulation{};
+    if (session().selectedTrack() == trackId && !session().noteSelection.empty()) {
+        const auto& notes = session().region(session().selection.id)->notes;
+        articulation = std::ranges::find(notes, session().noteSelection.front(), &Note::id)->articulation;
+    }
+    slots->show({trackId, articulation});
+}
+
+void Workspace::chooseInstrument(Route route, Component& anchor)
+{
+    PopupMenu choices;
+    const auto generation = cueGeneration;
+    choices.addItem("Browse for VST3...", [this, route, generation] {
+        const auto dirs = instruments.locations();
+        auto home = File::getSpecialLocation(File::userHomeDirectory);
+        for (int index = 0; index < dirs.getNumPaths(); ++index)
+            if (dirs[index].isDirectory())
+                home = dirs[index];
+        chooseFile("Choose VST3 Instrument", home, "*.vst3",
+                   FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles
+                       | FileBrowserComponent::canSelectDirectories,
+                   [this, route, generation](const File& path) {
+                       if (cueGeneration == generation)
+                           scanInstrument(route, path);
+                   });
+    });
+    const auto installed = instruments.installedBundles();
+    if (!installed.isEmpty()) {
+        choices.addSeparator();
+        choices.addSectionHeader("Installed VST3 bundles");
+        for (const auto& path : installed)
+            choices.addItem(File(path).getFileNameWithoutExtension(), [this, route, path, generation] {
+                if (cueGeneration == generation)
+                    scanInstrument(route, File(path));
+            });
+    }
+    menu(std::move(choices), anchor);
+}
+
+void Workspace::scanInstrument(Route route, const File& path)
+{
+    if (!path.hasFileExtension(".vst3") || !path.exists()) {
+        status("Choose an installed .vst3 bundle.", true);
+        return;
+    }
+    const SafePointer<Workspace> safe(this);
+    const auto generation = cueGeneration;
+    if (instruments.scan(path, [safe, route, generation](auto choices, const String& error) {
+        if (!safe || safe->cueGeneration != generation || !safe->session().track(route.track))
+            return;
+        if (error.isNotEmpty()) {
+            safe->status(error, true);
+            if (safe->slots && safe->slots->isVisible())
+                AlertWindow::showMessageBoxAsync(MessageBoxIconType::WarningIcon, "VST3 Instrument", error, {}, safe->slots.get());
+        } else if (choices.size() == 1) {
+            safe->applyInstrument(route, choices.front());
+        } else if (safe->slots) {
+            PopupMenu menu;
+            menu.addSectionHeader("Choose an instrument from this bundle");
+            for (const auto& choice : choices)
+                menu.addItem(choice.name, [safe, route, choice, generation] {
+                    if (safe && safe->cueGeneration == generation)
+                        safe->applyInstrument(route, choice);
+                });
+            safe->menu(std::move(menu), *safe->slots);
+        }
+    })) {
+        status("Scanning " + path.getFileNameWithoutExtension() + "...");
+    } else {
+        status("A VST3 scan is already running.", true);
+    }
+}
+
+void Workspace::applyInstrument(Route route, const PluginDescription& description)
+{
+    const auto* track = session().track(route.track);
+    if (!track || description.pluginFormatName != "VST3" || !description.isInstrument)
+        return;
+    if (patchEditor && patchEditor->route == route)
+        closePatchEditor(true);
+    track = session().track(route.track);
+    Patch patch;
+    patch.articulation = route.articulation;
+    if (const auto* previous = patchFor(*track, route.articulation)) {
+        PluginDescription old;
+        const auto xml = parseXML(asText(previous->descriptor));
+        if (xml && old.loadFromXml(*xml) && old.uniqueId == description.uniqueId
+            && old.name == description.name && old.manufacturerName == description.manufacturerName)
+            patch = *previous;
+    }
+    patch.descriptor = description.createXml()->toString().toStdString();
+    patch.name = description.name.toStdString();
+    patch.path = description.fileOrIdentifier.toStdString();
+    setPatch(route, std::move(patch), "Assign VST3 instrument");
+    if (route.articulation == Articulation::sustain)
+        instruments.request(route, true);
+    if (slots && slots->isVisible() && slots->route() == route)
+        slots->show(route);
+}
+
+void Workspace::setPatch(Route route, std::optional<Patch> patch, const std::string& label)
+{
+    if (patchEditor && patchEditor->route == route) {
+        closePatchEditor(patch.has_value());
+        if (patch)
+            if (const auto* track = session().track(route.track))
+                if (const auto* saved = patchFor(*track, route.articulation))
+                    patch->state = saved->state;
+    }
+    edit(label, [route, patch = std::move(patch)](Session& cue) {
+        const auto track = std::ranges::find(cue.tracks, route.track, &Track::id);
+        if (track == cue.tracks.end())
+            return;
+        std::erase_if(track->patches, [route](const Patch& slot) { return slot.articulation == route.articulation; });
+        if (patch)
+            track->patches.push_back(*patch);
+        std::ranges::sort(track->patches, {}, &Patch::articulation);
+    });
+}
+
+void Workspace::openPatchEditor(Route route)
+{
+    if (patchEditor && patchEditor->route == route) {
+        patchEditor->toFront(true);
+        return;
+    }
+    closePatchEditor(true);
+    const auto found = instruments.voices().find(route);
+    if (found == instruments.voices().end())
+        return;
+    auto voice = found->second;
+    AudioProcessorEditor* editor;
+    {
+        const ScopedLock lock(voice->plugin->getCallbackLock());
+        editor = voice->plugin->createEditorIfNeeded();
+        if (!editor)
+            editor = new GenericAudioProcessorEditor(*voice->plugin);
+    }
+    patchEditor = std::make_unique<PatchWindow>(route, std::move(voice), editor,
+        [safe = SafePointer<Workspace>(this), route] {
+            if (safe && safe->patchEditor && safe->patchEditor->route == route)
+                safe->closePatchEditor(true);
+        });
+}
+
+void Workspace::closePatchEditor(bool saveState)
+{
+    auto editor = std::move(patchEditor);
+    if (!editor || !saveState)
+        return;
+    const auto route = editor->route;
+    const auto* track = session().track(route.track);
+    const auto* configured = track ? patchFor(*track, route.articulation) : nullptr;
+    if (!configured)
+        return;
+    auto patch = *configured;
+    auto voice = editor->voice;
+    editor.reset();
+    MemoryBlock blob;
+    {
+        const ScopedLock lock(voice->plugin->getCallbackLock());
+        voice->plugin->getStateInformation(blob);
+    }
+    const auto savedState = blob.getSize() == 0 ? std::string{} : blob.toBase64Encoding().toStdString();
+    if (patch.state.text() != savedState) {
+        patch.state = savedState;
+        instruments.updateSavedState(route, savedState);
+        setPatch(route, std::move(patch), "Save articulation patch");
+    }
 }
 
 } // namespace daw

@@ -1,0 +1,395 @@
+#include "Playback.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <tuple>
+
+namespace daw {
+namespace {
+using Frame = std::int64_t;
+using Bytes = std::array<std::uint8_t, 3>;
+constexpr int noteOff = 0x80, noteOn = 0x90, control = 0xb0;
+constexpr std::size_t checkpointInterval = 128;
+
+struct Message {
+    Frame frame{};
+    Bytes bytes{};
+    bool operator==(const Message&) const = default;
+};
+
+struct ChaseState {
+    std::array<int, 128> controls, held{}, sustained{};
+    ChaseState(int expression, int modulation)
+    {
+        controls.fill(-1);
+        controls[1] = modulation;
+        controls[11] = expression;
+        controls[64] = 0;
+        controls[66] = 0;
+    }
+
+    void apply(Bytes bytes, const std::array<int, 128>& defaults)
+    {
+        const auto [status, key, value] = bytes;
+        switch (status & 0xf0) {
+            case noteOn:
+                held[key] = value;
+                sustained[key] = 0;
+                break;
+            case noteOff:
+                sustained[key] = controls[64] >= 64 ? held[key] : 0;
+                held[key] = 0;
+                break;
+            case control:
+                if (key <= 119)
+                    controls[key] = value;
+                if ((key == 64 && value < 64) || key == 121 || key == 120)
+                    sustained.fill(0);
+                if (key == 123) {
+                    if (controls[64] >= 64)
+                        for (std::size_t pitch = 0; pitch < held.size(); ++pitch)
+                            if (held[pitch] != 0)
+                                sustained[pitch] = held[pitch];
+                    held.fill(0);
+                }
+                if (key == 120)
+                    held.fill(0);
+                if (key == 121) {
+                    const auto bank = controls[0], bankLSB = controls[32];
+                    controls = defaults;
+                    controls[0] = bank;
+                    controls[32] = bankLSB;
+                    controls[1] = 0;
+                    controls[11] = 127;
+                }
+                break;
+            default: break;
+        }
+    }
+};
+
+struct Score {
+    std::vector<Message> events;
+    std::vector<ChaseState> checkpoints;
+    std::array<int, 128> defaults{};
+    int channel{}, expression{}, modulation{};
+    std::size_t midiBytes{};
+};
+
+Score compile(const Session& session, const TimeMap& timing, Route route, const Patch& patch, AudioSetup setup)
+{
+    struct Event { Frame frame; int type, key, value; Id id; };
+    std::vector<Event> sorted;
+    for (const auto& region : session.regions) {
+        if (region.track != route.track)
+            continue;
+        for (const auto& point : region.controllers)
+            if (point.tick < region.length)
+                sorted.push_back({timing.sampleAt(region.start + point.tick, setup.rate),
+                                  control, point.number, point.value, point.id});
+        for (const auto& note : region.notes) {
+            if (note.articulation != route.articulation || note.start >= region.length)
+                continue;
+            const auto start = timing.sampleAt(region.start + note.start, setup.rate);
+            const auto end = timing.sampleAt(region.start + std::min(note.start + note.length, region.length), setup.rate);
+            sorted.push_back({start, noteOn, note.pitch, note.velocity, note.id});
+            sorted.push_back({std::max(start + 1, end), noteOff, note.pitch, 0, note.id});
+        }
+    }
+    auto order = [](int type) { return type == control ? 0 : type == noteOff ? 1 : 2; };
+    std::ranges::sort(sorted, [&](const Event& a, const Event& b) {
+        return std::tuple(a.frame, order(a.type), a.id) < std::tuple(b.frame, order(b.type), b.id);
+    });
+    Score result;
+    result.channel = patch.channel - 1;
+    result.expression = patch.expression;
+    result.modulation = patch.modulation;
+    std::array<int, 128> outstanding{};
+    ChaseState state(patch.expression, patch.modulation);
+    for (const auto& event : sorted)
+        if (event.type == control && event.key < 120 && state.controls[event.key] < 0)
+            state.controls[event.key] = event.key == 7 ? 100 : event.key == 10 ? 64 : 0;
+    result.defaults = state.controls;
+    std::size_t first = 0, maxPerBlock = 0;
+    for (const auto& event : sorted) {
+        if (event.type == noteOn && outstanding[event.key]++ > 0)
+            continue;
+        if (event.type == noteOff && --outstanding[event.key] != 0)
+            continue;
+        if (result.events.size() % checkpointInterval == 0)
+            result.checkpoints.push_back(state);
+        const Bytes bytes{static_cast<std::uint8_t>(event.type + result.channel),
+                          static_cast<std::uint8_t>(event.key), static_cast<std::uint8_t>(event.value)};
+        result.events.push_back({event.frame, bytes});
+        state.apply(bytes, result.defaults);
+        while (event.frame - result.events[first].frame >= setup.block)
+            ++first;
+        maxPerBlock = std::max(maxPerBlock, result.events.size() - first);
+    }
+    if (result.events.size() % checkpointInterval == 0)
+        result.checkpoints.push_back(state);
+    result.midiBytes = (maxPerBlock + 560) * 16;
+    return result;
+}
+
+struct LaneRender {
+    Route key;
+    std::shared_ptr<PluginVoice> voice;
+    std::shared_ptr<const Score> score;
+    juce::MidiBuffer midi;
+    std::size_t next{};
+    bool running{}, rebuild{true}, retryFlush{};
+    ChaseState sent{127, 0};
+
+    void send(int status, int keyNumber, int value, int offset = 0)
+    {
+        const Bytes bytes{static_cast<std::uint8_t>(status + score->channel),
+                          static_cast<std::uint8_t>(keyNumber), static_cast<std::uint8_t>(value)};
+        midi.addEvent(bytes.data(), 3, offset);
+    }
+
+    void silence()
+    {
+        send(control, 64, 0);
+        send(control, 66, 0);
+        for (int pitch = 0; pitch < 128; ++pitch)
+            if (sent.held[pitch] != 0 || sent.sustained[pitch] != 0)
+                send(noteOff, pitch, 0);
+        send(control, 123, 0);
+        send(control, 120, 0);
+        running = false;
+    }
+
+    void chase(Frame frame)
+    {
+        const auto first = std::ranges::lower_bound(score->events, frame, {}, &Message::frame);
+        next = static_cast<std::size_t>(first - score->events.begin());
+        const auto index = next / checkpointInterval;
+        auto state = score->checkpoints[index];
+        for (auto i = index * checkpointInterval; i < next; ++i)
+            state.apply(score->events[i].bytes, score->defaults);
+        // Banks precede other controller values. Sustain precedes chased note releases.
+        if (state.controls[0] >= 0)
+            send(control, 0, state.controls[0]);
+        if (state.controls[32] >= 0)
+            send(control, 32, state.controls[32]);
+        for (int cc = 1; cc < 120; ++cc)
+            if (cc != 32 && state.controls[cc] >= 0)
+                send(control, cc, state.controls[cc]);
+        for (int pitch = 0; pitch < 128; ++pitch) {
+            if (state.held[pitch] != 0)
+                send(noteOn, pitch, state.held[pitch]);
+            else if (state.sustained[pitch] != 0) {
+                send(noteOn, pitch, state.sustained[pitch]);
+                send(noteOff, pitch, 0);
+            }
+        }
+        running = true;
+    }
+
+    void process(float* const* out, int channels, int frames)
+    {
+        voice->audio.setSize(voice->audio.getNumChannels(), frames, false, false, true);
+        voice->audio.clear();
+        // Device processing never waits for the UI to finish a plug-in state operation.
+        const juce::ScopedTryLock lock(voice->plugin->getCallbackLock());
+        if (lock.isLocked()) {
+            for (const auto event : midi)
+                if (event.numBytes == 3)
+                    sent.apply({event.data[0], event.data[1], event.data[2]}, score->defaults);
+            voice->plugin->processBlock(voice->audio, midi);
+            retryFlush = false;
+            if (voice->outputs > 0)
+                for (int channel = 0; channel < channels; ++channel)
+                    if (out != nullptr && out[channel] != nullptr)
+                        juce::FloatVectorOperations::addWithMultiply(out[channel],
+                            voice->audio.getReadPointer(std::min(channel, voice->outputs - 1)), 0.5f, frames);
+        } else {
+            retryFlush = true;
+            running = false;
+        }
+        midi.clear();
+    }
+};
+
+} // namespace
+
+struct Playback::Plan {
+    AudioSetup setup;
+    std::vector<LaneRender> routes;
+    Plan* retiredNext{};
+};
+
+PluginVoice::PluginVoice(std::unique_ptr<juce::AudioPluginInstance> instance, AudioSetup setup)
+    : plugin(std::move(instance))
+{
+    for (int bus = 1; bus < plugin->getBusCount(false); ++bus)
+        plugin->getBus(false, bus)->enable(false);
+    outputs = plugin->getMainBusNumOutputChannels();
+    audio.setSize(std::max({1, plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels()}), setup.block);
+    plugin->setRateAndBufferSizeDetails(setup.rate, setup.block);
+    plugin->prepareToPlay(setup.rate, setup.block);
+}
+
+PluginVoice::~PluginVoice() { plugin->releaseResources(); }
+
+Playback::Playback() = default;
+
+Playback::~Playback()
+{
+    delete pending.exchange(nullptr);
+    delete active;
+    collect();
+}
+
+void Playback::collect()
+{
+    auto* plan = retired.exchange(nullptr);
+    while (plan != nullptr) {
+        auto* next = plan->retiredNext;
+        delete plan;
+        plan = next;
+    }
+}
+
+void Playback::prepare(const Session& session, const TimeMap& timing, const Voices& voices, AudioSetup setup)
+{
+    collect();
+    auto plan = std::make_unique<Plan>();
+    plan->setup = setup;
+    for (const auto& [route, voice] : voices) {
+        const auto* track = session.track(route.track);
+        const auto* patch = track ? patchFor(*track, route.articulation) : nullptr;
+        if (patch == nullptr)
+            continue;
+        auto compiled = compile(session, timing, route, *patch, setup);
+        std::shared_ptr<const Score> score;
+        if (reference && reference->setup == setup) {
+            const auto previous = std::ranges::find(reference->routes, route, &LaneRender::key);
+            if (previous != reference->routes.end() && previous->score->events == compiled.events
+                && previous->score->channel == compiled.channel && previous->score->expression == compiled.expression
+                && previous->score->modulation == compiled.modulation)
+                score = previous->score;
+        }
+        if (!score)
+            score = std::make_shared<Score>(std::move(compiled));
+        auto& lane = plan->routes.emplace_back(route, voice, std::move(score));
+        lane.midi.ensureSize(lane.score->midiBytes);
+    }
+    reference = std::make_unique<Plan>();
+    reference->setup = setup;
+    for (const auto& lane : plan->routes)
+        reference->routes.emplace_back(lane.key, nullptr, lane.score);
+    delete pending.exchange(plan.release());
+}
+
+void Playback::setTransport(double position, bool newPlaying)
+{
+    change.fetch_add(1);
+    requestedSeconds.store(position);
+    requestedPlaying.store(newPlaying);
+    change.fetch_add(1);
+}
+
+void Playback::render(float* const* output, int channels, int frames, double rate) noexcept
+{
+    for (int channel = 0; channel < channels; ++channel)
+        if (output[channel] != nullptr)
+            juce::FloatVectorOperations::clear(output[channel], frames);
+
+    const auto sequence = change.load();
+    bool locate = rate != renderRate;
+    if (locate) {
+        renderRate = rate;
+        cursor = std::llround(seconds * rate);
+    }
+    if (sequence != appliedChange && sequence % 2 == 0) {
+        const auto position = requestedSeconds.load();
+        const auto shouldPlay = requestedPlaying.load();
+        if (change.load() == sequence) {
+            seconds = position;
+            cursor = std::llround(seconds * rate);
+            playing = shouldPlay;
+            appliedChange = sequence;
+            locate = true;
+        }
+    }
+
+    if (auto* next = pending.exchange(nullptr)) {
+        if (active != nullptr) {
+            for (auto& old : active->routes) {
+                const auto incoming = std::ranges::lower_bound(next->routes, old.key, {}, &LaneRender::key);
+                const bool sameVoice = incoming != next->routes.end()
+                    && incoming->key == old.key && incoming->voice == old.voice;
+                if (sameVoice && incoming->score->channel == old.score->channel) {
+                    incoming->sent = old.sent;
+                    incoming->running = old.running;
+                    incoming->retryFlush = old.retryFlush;
+                    if (incoming->score == old.score) {
+                        incoming->next = old.next;
+                        incoming->rebuild = old.rebuild;
+                    }
+                } else if (old.running || old.retryFlush) {
+                    old.silence();
+                    old.process(nullptr, 0, std::min(frames, active->setup.block));
+                }
+            }
+            auto* head = retired.load();
+            do {
+                active->retiredNext = head;
+            } while (!retired.compare_exchange_weak(head, active));
+        }
+        active = next;
+    }
+
+    if (active == nullptr || active->setup.rate != rate) {
+        if (playing) {
+            seconds += frames / rate;
+            cursor = std::llround(seconds * rate);
+        }
+        return;
+    }
+
+    for (int offset = 0; offset < frames;) {
+        const auto count = std::min(active->setup.block, frames - offset);
+        std::array<float*, 64> outputs{};
+        const auto usedChannels = std::min(channels, static_cast<int>(outputs.size()));
+        for (int channel = 0; channel < usedChannels; ++channel)
+            if (output[channel] != nullptr)
+                outputs[channel] = output[channel] + offset;
+        for (auto& lane : active->routes) {
+            if (playing) {
+                if (locate || !lane.running || lane.rebuild) {
+                    // VST3 groups controller messages by parameter, so send the
+                    // previous pedal release separately from the rebuilt pedal value.
+                    if (lane.running || lane.retryFlush) {
+                        lane.silence();
+                        lane.process(nullptr, 0, 1);
+                    }
+                    lane.chase(cursor);
+                    lane.rebuild = false;
+                }
+                while (lane.next < lane.score->events.size() && lane.score->events[lane.next].frame < cursor + count) {
+                    const auto& event = lane.score->events[lane.next++];
+                    lane.midi.addEvent(event.bytes.data(), 3, static_cast<int>(event.frame - cursor));
+                }
+                lane.process(outputs.data(), usedChannels, count);
+            } else if (lane.running || lane.retryFlush) {
+                lane.silence();
+                lane.process(nullptr, 0, count);
+            }
+        }
+        for (auto* channel : outputs)
+            if (channel != nullptr)
+                juce::FloatVectorOperations::clip(channel, channel, -1.0f, 1.0f, count);
+        if (playing) {
+            cursor += count;
+            seconds = cursor / rate;
+        }
+        locate = false;
+        offset += count;
+    }
+}
+
+} // namespace daw

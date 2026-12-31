@@ -1,5 +1,6 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <array>
 #include <cmath>
 
 namespace
@@ -38,8 +39,9 @@ public:
     void prepareToPlay(double newSampleRate, int) override
     {
         sampleRate = newSampleRate;
-        note = -1;
-        phase = 0.0;
+        voices.fill({});
+        expression = 127;
+        pedal = false;
         firstNotePending = delayFirstNote != nullptr && delayFirstNote->get();
     }
 
@@ -65,14 +67,22 @@ public:
                 offset = event.samplePosition;
                 const auto message = event.getMessage();
                 if (message.isNoteOn())
-                {
-                    note = message.getNoteNumber();
-                    phase = 0.0;
-                }
-                else if ((message.isNoteOff() && message.getNoteNumber() == note)
-                         || message.isAllNotesOff())
-                {
-                    note = -1;
+                    voices[message.getNoteNumber()] = {0.0, true, true};
+                else if (message.isNoteOff()) {
+                    auto& voice = voices[message.getNoteNumber()];
+                    voice.down = false;
+                    voice.on &= pedal;
+                } else if (message.isAllSoundOff() || message.isAllNotesOff()) {
+                    voices.fill({});
+                } else if (message.isControllerOfType(11)) {
+                    expression = message.getControllerValue();
+                } else if (message.isControllerOfType(64) || message.isControllerOfType(121)) {
+                    pedal = message.isControllerOfType(64) && message.getControllerValue() >= 64;
+                    if (!pedal)
+                        for (auto& voice : voices)
+                            voice.on &= voice.down;
+                    if (message.isControllerOfType(121))
+                        expression = 127;
                 }
             }
             render(audio, offset, audio.getNumSamples(), gain);
@@ -115,19 +125,20 @@ private:
 
     void render(juce::AudioBuffer<float>& audio, int start, int end, float gain)
     {
-        if (note < 0)
-            return;
-
         const auto turn = juce::MathConstants<double>::twoPi;
-        const auto step = turn * juce::MidiMessage::getMidiNoteInHertz(note) / sampleRate;
-        for (int index = start; index < end; ++index)
-        {
-            const auto sample = static_cast<float>(std::sin(phase)) * gain;
-            phase += step;
-            if (phase >= turn)
-                phase -= turn;
-            for (int channel = 0; channel < audio.getNumChannels(); ++channel)
-                audio.setSample(channel, index, sample);
+        for (int note = 0; note < static_cast<int>(voices.size()); ++note) {
+            auto& voice = voices[note];
+            if (!voice.on)
+                continue;
+            const auto step = turn * juce::MidiMessage::getMidiNoteInHertz(note) / sampleRate;
+            for (int index = start; index < end; ++index) {
+                const auto sample = static_cast<float>(std::sin(voice.phase)) * gain * (expression / 127.0f);
+                voice.phase += step;
+                if (voice.phase >= turn)
+                    voice.phase -= turn;
+                for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+                    audio.addSample(channel, index, sample);
+            }
         }
     }
 
@@ -135,8 +146,10 @@ private:
     juce::AudioParameterBool* delayFirstNote = nullptr;
     bool firstNotePending = false;
     double sampleRate = 48000;
-    double phase = 0.0;
-    int note = -1;
+    struct Voice { double phase{}; bool on{}, down{}; };
+    std::array<Voice, 128> voices;
+    int expression{127};
+    bool pedal{};
 };
 }
 

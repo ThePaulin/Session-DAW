@@ -21,7 +21,7 @@ using juce::Identifier;
 using juce::Result;
 using juce::String;
 using juce::var;
-constexpr int fileVersion = 1;
+constexpr int fileVersion = 2;
 
 var object(std::initializer_list<std::pair<Identifier, var>> fields)
 {
@@ -139,16 +139,34 @@ Result readJson(const File& file, var& value)
 
 var encode(const Session& session, DocumentKind kind)
 {
-    Array<var> tracks, regions, events, resources;
-    for (const auto& track : session.tracks)
+    Array<var> tracks, regions, events, resources, noteSelection;
+    for (const auto& track : session.tracks) {
+        Array<var> patches;
+        for (const auto& patch : track.patches)
+            patches.add(object({{"articulation", static_cast<int>(patch.articulation)},
+                {"descriptor", asText(patch.descriptor)}, {"name", asText(patch.name)},
+                {"path", asText(patch.path)}, {"state", asText(patch.state.text())}, {"libraryPath", asText(patch.libraryPath)},
+                {"channel", patch.channel}, {"expression", patch.expression}, {"modulation", patch.modulation}}));
         tracks.add(object({{"id", number(track.id)}, {"name", asText(track.name)},
                            {"shortName", asText(track.shortName)}, {"section", asText(track.section)},
                            {"kind", static_cast<int>(track.kind)}, {"clef", asText(track.clef)},
-                           {"transposition", track.transposition}, {"low", track.low}, {"high", track.high}}));
-    for (const auto& region : session.regions)
+                           {"transposition", track.transposition}, {"low", track.low}, {"high", track.high},
+                           {"patches", var(patches)}}));
+    }
+    for (const auto& region : session.regions) {
+        Array<var> notes, controllers;
+        for (const auto& note : region.notes)
+            notes.add(object({{"id", number(note.id)}, {"start", number(note.start)}, {"length", number(note.length)},
+                {"pitch", note.pitch}, {"velocity", note.velocity}, {"articulation", static_cast<int>(note.articulation)}}));
+        for (const auto& point : region.controllers)
+            controllers.add(object({{"id", number(point.id)}, {"tick", number(point.tick)},
+                                    {"number", point.number}, {"value", point.value}}));
         regions.add(object({{"id", number(region.id)}, {"track", number(region.track)},
                             {"name", asText(region.name)}, {"start", number(region.start)},
-                            {"length", number(region.length)}}));
+                            {"length", number(region.length)}, {"notes", var(notes)}, {"controllers", var(controllers)}}));
+    }
+    for (auto id : session.noteSelection)
+        noteSelection.add(number(id));
     for (const auto& event : session.events)
         events.add(object({{"id", number(event.id)}, {"lane", static_cast<int>(event.lane)},
                            {"tick", number(event.tick)}, {"bpm", event.bpm},
@@ -163,7 +181,14 @@ var encode(const Session& session, DocumentKind kind)
                    {"nextId", number(session.nextId)}, {"tracks", var(tracks)}, {"regions", var(regions)},
                    {"events", var(events)}, {"resources", var(resources)}, {"playhead", number(session.playhead)},
                    {"selection", object({{"kind", static_cast<int>(session.selection.kind)},
-                                         {"id", number(session.selection.id)}})}});
+                                         {"id", number(session.selection.id)}, {"notes", var(noteSelection)}})}});
+}
+
+std::string projectPath(String path, const File& file)
+{
+    if (path.isNotEmpty() && !isAbsoluteResourcePath(path))
+        path = file.getParentDirectory().getChildFile(path).getFullPathName();
+    return path.toStdString();
 }
 
 Session decode(const var& json, const File& file, DocumentKind kind)
@@ -171,7 +196,8 @@ Session decode(const var& json, const File& file, DocumentKind kind)
     const Fields root(json);
     if (root.string("format") != "Session DAW" || root.string("kind") != kindName(kind))
         throw std::runtime_error("This file is not a Session DAW " + kindName(kind).toStdString() + ".");
-    if (root.integer("version") != fileVersion)
+    const auto version = root.integer("version");
+    if (version < 1 || version > fileVersion)
         throw std::runtime_error("This file uses an unsupported Session DAW version.");
 
     Session session;
@@ -179,17 +205,45 @@ Session decode(const var& json, const File& file, DocumentKind kind)
     session.playhead = root.integer("playhead");
     const auto selection = root.child("selection");
     session.selection = {static_cast<SelectionKind>(selection.integer32("kind")), selection.integer("id")};
+    if (version >= 2)
+        for (const auto& id : selection.array("notes")) {
+            if (!id.isInt() && !id.isInt64())
+                throw std::runtime_error("Invalid selected note ID.");
+            session.noteSelection.push_back(static_cast<juce::int64>(id));
+        }
     for (const auto& value : root.array("tracks")) {
         const Fields fields(value);
         session.tracks.push_back({fields.integer("id"), fields.text("name"), fields.text("shortName"),
                                   fields.text("section"), static_cast<TrackKind>(fields.integer32("kind")),
                                   fields.text("clef"), fields.integer32("transposition"),
                                   fields.integer32("low"), fields.integer32("high")});
+        if (version >= 2)
+            for (const auto& item : fields.array("patches")) {
+                const Fields patch(item);
+                session.tracks.back().patches.push_back({static_cast<Articulation>(patch.integer32("articulation")),
+                    patch.text("descriptor"), patch.text("name"), projectPath(patch.string("path"), file),
+                    patch.text("state"), projectPath(patch.string("libraryPath"), file),
+                    patch.integer32("channel"), patch.integer32("expression"), patch.integer32("modulation")});
+            }
     }
     for (const auto& value : root.array("regions")) {
         const Fields fields(value);
         session.regions.push_back({fields.integer("id"), fields.integer("track"), fields.text("name"),
                                    fields.integer("start"), fields.integer("length")});
+        if (version >= 2) {
+            auto& region = session.regions.back();
+            for (const auto& item : fields.array("notes")) {
+                const Fields note(item);
+                region.notes.push_back({note.integer("id"), note.integer("start"), note.integer("length"),
+                    note.integer32("pitch"), note.integer32("velocity"),
+                    static_cast<Articulation>(note.integer32("articulation"))});
+            }
+            for (const auto& item : fields.array("controllers")) {
+                const Fields point(item);
+                region.controllers.push_back({point.integer("id"), point.integer("tick"),
+                                              point.integer32("number"), point.integer32("value")});
+            }
+        }
     }
     for (const auto& value : root.array("events")) {
         const Fields fields(value);
@@ -199,12 +253,9 @@ Session decode(const var& json, const File& file, DocumentKind kind)
     }
     for (const auto& value : root.array("resources")) {
         const Fields fields(value);
-        auto path = fields.string("path");
-        if (path.isNotEmpty() && !isAbsoluteResourcePath(path))
-            path = file.getParentDirectory().getChildFile(path).getFullPathName();
         session.resources.push_back({fields.integer("id"), fields.integer("track"),
                                      static_cast<ResourceKind>(fields.integer32("kind")), fields.text("name"),
-                                     fields.text("identity"), path.toStdString(), fields.text("opaqueState")});
+                                     fields.text("identity"), projectPath(fields.string("path"), file), fields.text("opaqueState")});
     }
     session.sortEvents();
     if (const auto error = session.validate(); !error.empty())

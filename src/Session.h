@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -20,19 +21,88 @@ enum class Lane { tempo, meter, key, marker };
 enum class SelectionKind { none, track, region, conductor };
 enum class ResourceKind { plugin, library, media };
 
+// The values are stored in project files. Append new entries before count.
+enum class Articulation {
+    sustain, legato, portato, staccato, staccatissimo, tenuto, accent, marcato,
+    sforzando, pizzicato, bartokPizzicato, spiccato, ricochet, tremolo, measuredTremolo,
+    trillMinor, trillMajor, harmonics, sulPonticello, sulTasto, colLegno, flautando,
+    conSordino, flutterTongue, doubleTongue, tripleTongue, breath, glissando,
+    fall, scoop, roll, flam, rimshot, choke, count
+};
+inline constexpr std::array<std::string_view, static_cast<int>(Articulation::count)> articulationNames{
+    "Sustain", "Legato", "Portato", "Staccato", "Staccatissimo", "Tenuto", "Accent",
+    "Marcato", "Sforzando", "Pizzicato", "Bartók pizzicato", "Spiccato", "Ricochet",
+    "Tremolo", "Measured tremolo", "Minor trill", "Major trill", "Harmonics",
+    "Sul ponticello", "Sul tasto", "Col legno", "Flautando", "Con sordino",
+    "Flutter tongue", "Double tongue", "Triple tongue", "Breath", "Glissando",
+    "Fall", "Scoop", "Roll", "Flam", "Rimshot", "Choke"
+};
+std::string_view articulationName(Articulation articulation);
+
+class PatchState {
+public:
+    PatchState() = default;
+    PatchState(std::string bytes)
+    {
+        if (!bytes.empty())
+            value = std::make_shared<const std::string>(std::move(bytes));
+    }
+    bool empty() const { return !value; }
+    const std::string& text() const
+    {
+        static const std::string emptyState;
+        return value ? *value : emptyState;
+    }
+    bool operator==(const PatchState& other) const { return value == other.value || text() == other.text(); }
+
+private:
+    // Session snapshots and undo share large, immutable plug-in states.
+    std::shared_ptr<const std::string> value;
+};
+
+struct Patch {
+    Articulation articulation{};
+    std::string descriptor, name, path;
+    PatchState state;
+    std::string libraryPath;
+    int channel{1}, expression{127}, modulation{};
+    bool operator==(const Patch&) const = default;
+};
+
 struct Track {
     Id id{};
     std::string name, shortName, section;
     TrackKind kind{TrackKind::pitched};
     std::string clef{"Treble"};
     int transposition{}, low{0}, high{127};
+    std::vector<Patch> patches;
     bool operator==(const Track&) const = default;
+};
+
+bool articulationApplies(const Track&, Articulation);
+const Patch* patchFor(const Track&, Articulation);
+
+struct Note {
+    Id id{};
+    Tick start{}, length{quarter};
+    int pitch{60}, velocity{90};
+    Articulation articulation{};
+    bool operator==(const Note&) const = default;
+};
+
+struct Controller {
+    Id id{};
+    Tick tick{};
+    int number{11}, value{127};
+    bool operator==(const Controller&) const = default;
 };
 
 struct Region {
     Id id{}, track{};
     std::string name;
     Tick start{}, length{quarter * 4};
+    std::vector<Note> notes;
+    std::vector<Controller> controllers;
     bool operator==(const Region&) const = default;
 };
 
@@ -66,6 +136,7 @@ struct Session {
     std::vector<Resource> resources;
     Id nextId{1};
     Selection selection;
+    std::vector<Id> noteSelection;
     Tick playhead{};
 
     Id allocateId() { return nextId++; }
@@ -98,6 +169,7 @@ public:
     const Session& session() const { return current; }
     std::string edit(const std::string& label, const std::function<void(Session&)>& change);
     void select(Selection item);
+    void selectNotes(std::vector<Id> notes);
     void replace(Session replacement);
     bool undo();
     bool redo();

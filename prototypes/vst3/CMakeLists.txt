@@ -33,6 +33,16 @@ function(add_fixture target name code is_instrument)
 endfunction()
 
 add_fixture(session_daw_fixture_instrument "Session Test Instrument" SdIn TRUE)
+if(BUILD_TESTING)
+    set(instrument_bundle "$<GENEX_EVAL:$<TARGET_PROPERTY:session_daw_fixture_instrument_VST3,JUCE_PLUGIN_ARTEFACT_FILE>>")
+    add_test(NAME session_daw.milestone_2 COMMAND session_daw --verify-milestone-2 "${instrument_bundle}"
+        "$<$<CONFIG:Release>:--benchmark>")
+    set_tests_properties(session_daw.milestone_2 PROPERTIES TIMEOUT 60)
+endif()
+if(NOT SESSION_DAW_BUILD_VST3_PROTOTYPE)
+    return()
+endif()
+
 add_fixture(session_daw_fixture_effect "Session Test Gain" SdGn FALSE)
 
 function(configure_host target)

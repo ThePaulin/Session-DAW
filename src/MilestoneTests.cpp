@@ -109,7 +109,17 @@ void documentsAndResources(const File& root)
     check(opened == expected, "atomic replacement updates existing files");
     const auto invalid = root.getChildFile("Future version.sessiondaw");
     auto json = JSON::parse(file);
-    json.getDynamicObject()->setProperty("version", 2);
+    auto legacy = JSON::parse(file);
+    auto* legacyDocument = legacy.getDynamicObject();
+    legacyDocument->setProperty("version", 1);
+    legacyDocument->getProperty("selection").getDynamicObject()->removeProperty("notes");
+    for (const auto& track : *legacyDocument->getProperty("tracks").getArray())
+        track.getDynamicObject()->removeProperty("patches");
+    const auto legacyFile = root.getChildFile("Version 1.sessiondaw");
+    check(legacyFile.replaceWithText(JSON::toString(legacy)), "create legacy document");
+    check(readDocument(legacyFile, opened, DocumentKind::project));
+    check(opened == expected, "version 1 projects migrate to empty notes, controllers and articulation slots");
+    json.getDynamicObject()->setProperty("version", 999);
     check(invalid.replaceWithText(JSON::toString(json)), "create future-version fixture");
     check(readDocument(invalid, opened, DocumentKind::project).failed() && opened == expected,
           "unsupported file version leaves the current session unchanged");
