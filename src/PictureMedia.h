@@ -13,6 +13,7 @@ struct PictureSource {
     Picture picture;
     int timebaseNumerator{}, timebaseDenominator{};
     std::vector<std::int64_t> timestamps;
+    std::int64_t reorderLead{};
 };
 
 juce::Result probePicture(const juce::File&, PictureSource&, const std::atomic_bool* cancel = nullptr);

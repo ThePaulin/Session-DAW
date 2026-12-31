@@ -11,6 +11,15 @@
 #include <mutex>
 #include <thread>
 
+#if JUCE_MAC
+ #include <crt_externs.h>
+ #include <cerrno>
+ #include <fcntl.h>
+ #include <signal.h>
+ #include <spawn.h>
+ #include <sys/wait.h>
+#endif
+
 namespace daw {
 using namespace juce;
 using namespace std::chrono_literals;
@@ -18,6 +27,11 @@ using namespace std::chrono_literals;
 namespace {
 constexpr int previewWidth = 480, previewHeight = 270;
 constexpr int frameBytes = previewWidth * previewHeight * 4;
+#if JUCE_BIG_ENDIAN
+constexpr auto pixelFormat = "argb";
+#else
+constexpr auto pixelFormat = "bgra";
+#endif
 constexpr Frame batchSize = 10, reserveFrames = 5;
 constexpr std::size_t cacheSize = 28;
 
@@ -28,21 +42,58 @@ StringArray command()
 
 Result run(const StringArray& args, std::chrono::steady_clock::duration timeout, const std::atomic_bool* cancel)
 {
-    ChildProcess process;
-    if (!process.start(args, 0))
-        return Result::fail("FFmpeg could not start. Install FFmpeg 7.1 or later, or set SESSION_DAW_FFMPEG.");
+    const auto launchError = "FFmpeg could not start. Install FFmpeg 7.1 or later, or set SESSION_DAW_FFMPEG.";
+    const auto checkStop = [&] { return cancel && cancel->load(); };
+    const auto stopError = [&] { return Result::fail(checkStop() ? "Picture operation cancelled." : "FFmpeg timed out."); };
+    const auto childError = "FFmpeg could not read the picture. Check the file and the FFmpeg installation.";
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (process.isRunning()) {
-        if ((cancel && cancel->load()) || std::chrono::steady_clock::now() >= deadline) {
-            // POSIX kill notifications must be reaped even when no output is read.
-            process.kill();
-            process.waitForProcessToFinish(2000);
-            return Result::fail((cancel && cancel->load()) ? "Picture operation cancelled." : "FFmpeg timed out.");
+#if JUCE_MAC
+    // Start FFmpeg without forking the JUCE process and its audio/GUI threads.
+    posix_spawn_file_actions_t actions{};
+    if (posix_spawn_file_actions_init(&actions) != 0)
+        return Result::fail(launchError);
+    std::vector<char*> arguments;
+    arguments.reserve(static_cast<std::size_t>(args.size()) + 1);
+    for (const auto& arg : args)
+        arguments.push_back(const_cast<char*>(arg.toRawUTF8()));
+    arguments.push_back(nullptr);
+    pid_t child{};
+    const auto launch = posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0) == 0
+        && posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0) == 0
+        && posix_spawn_file_actions_adddup2(&actions, 1, 2) == 0
+        && posix_spawnp(&child, arguments.front(), &actions, nullptr, arguments.data(), *_NSGetEnviron()) == 0;
+    posix_spawn_file_actions_destroy(&actions);
+    if (!launch)
+        return Result::fail(launchError);
+
+    int state{};
+    for (;;) {
+        const auto status = waitpid(child, &state, WNOHANG);
+        if (status == child)
+            return WIFEXITED(state) && WEXITSTATUS(state) == 0 ? Result::ok() : Result::fail(childError);
+        if (status == -1 && errno != EINTR)
+            return Result::fail(childError);
+        if (checkStop() || std::chrono::steady_clock::now() >= deadline) {
+            kill(child, SIGKILL);
+            while (waitpid(child, &state, 0) == -1 && errno == EINTR) {}
+            return stopError();
         }
         std::this_thread::sleep_for(1ms);
     }
-    return process.getExitCode() == 0 ? Result::ok()
-        : Result::fail("FFmpeg could not read the picture. Check the file and the FFmpeg installation.");
+#else
+    ChildProcess process;
+    if (!process.start(args, 0))
+        return Result::fail(launchError);
+    while (process.isRunning()) {
+        if (checkStop() || std::chrono::steady_clock::now() >= deadline) {
+            process.kill();
+            process.waitForProcessToFinish(2000);
+            return stopError();
+        }
+        std::this_thread::sleep_for(1ms);
+    }
+    return process.getExitCode() == 0 ? Result::ok() : Result::fail(childError);
+#endif
 }
 
 struct Decoded { Frame frame; Image image; };
@@ -52,22 +103,39 @@ Result decode(const PictureSource& source, Frame from, Frame count, std::vector<
 {
     const auto first = source.timestamps[static_cast<std::size_t>(from)];
     const auto last = source.timestamps[static_cast<std::size_t>(from + count - 1)];
-    TemporaryFile raw(".rgba");
+    TemporaryFile raw(".preview");
     auto args = command();
     args.addArray({"-xerror", "-copyts", "-threads", "2", "-filter_threads", "1", "-protocol_whitelist", "file,pipe"});
-    // Seeking backwards gives the decoder the preceding keyframe and enough
-    // preroll for reordered frames. The filter selects exact presentation times.
-    const auto coarse = std::max(0.0, static_cast<double>(first) * source.timebaseNumerator
-        / source.timebaseDenominator - 1.0);
-    if (coarse > 0 && source.picture.rate.seconds(from) > 1.0)
-        args.addArray({"-noaccurate_seek", "-seek_timestamp", "1", "-ss", String(coarse, 6)});
-    args.addArray({"-i", asText(source.picture.path), "-map", "0:V:0", "-vf",
+    args.addArray({"-probesize", "65536", "-analyzeduration", "100000"});
+    const auto tickSeconds = static_cast<double>(source.timebaseNumerator) / source.timebaseDenominator;
+    const auto time = static_cast<double>(first) * tickSeconds;
+    const auto lead = source.reorderLead * tickSeconds + source.picture.rate.seconds(1);
+    const auto seek = std::max(0.0, time - lead);
+    const bool seekable = seek > 0 && source.picture.rate.seconds(from) > lead;
+    auto withSeek = [&](double timestamp) {
+        auto invocation = args;
+        if (timestamp > 0)
+            invocation.addArray({"-noaccurate_seek", "-seek_timestamp", "1", "-ss", String(timestamp, 6)});
+        return invocation;
+    };
+    const StringArray filters{"-i", asText(source.picture.path), "-map", "0:V:0", "-vf",
         "select=between(pts\\," + String(first) + "\\," + String(last)
             + "),scale=w='if(gt(dar,16/9),480,max(2,trunc(270*dar/2)*2))':"
-            "h='if(gt(dar,16/9),max(2,trunc(480/dar/2)*2),270)',setsar=1,pad=480:270:(ow-iw)/2:(oh-ih)/2",
+            "h='if(gt(dar,16/9),max(2,trunc(480/dar/2)*2),270)':flags=bilinear,"
+            "setsar=1,pad=480:270:(ow-iw)/2:(oh-ih)/2",
         "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-frames:v", String(count),
-        "-threads:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", raw.getFile().getFullPathName()});
-    if (const auto result = run(args, 5s, cancel); result.failed())
+        "-threads:v", "1", "-pix_fmt", pixelFormat, "-f", "rawvideo", raw.getFile().getFullPathName()};
+    const auto read = [&](double timestamp) {
+        auto invocation = withSeek(timestamp);
+        invocation.addArray(filters);
+        return run(invocation, 5s, cancel);
+    };
+    auto result = read(seekable ? seek : 0.0);
+    // On malformed edit lists, retry from further back when the demuxer
+    // does not make the first requested presentation timestamp available.
+    if (seekable && (!cancel || !cancel->load()) && result.wasOk() && raw.getFile().getSize() != count * frameBytes)
+        result = read(source.picture.rate.seconds(from) > 1.0 ? std::max(0.0, time - 1.0) : 0.0);
+    if (result.failed())
         return result;
     FileInputStream input(raw.getFile());
     if (!input.openedOk() || input.getTotalLength() != count * frameBytes)
@@ -79,12 +147,8 @@ Result decode(const PictureSource& source, Frame from, Frame count, std::vector<
             return Result::fail("A decoded preview frame is incomplete.");
         Image image(Image::ARGB, previewWidth, previewHeight, false, SoftwareImageType());
         const Image::BitmapData bitmap(image, Image::BitmapData::writeOnly);
-        for (int y = 0; y < previewHeight; ++y) {
-            auto* destination = reinterpret_cast<PixelARGB*>(bitmap.getLinePointer(y));
-            const auto* pixel = pixels.data() + y * previewWidth * 4;
-            for (int x = 0; x < previewWidth; ++x, pixel += 4)
-                destination[x].setARGB(255, pixel[0], pixel[1], pixel[2]);
-        }
+        for (int y = 0; y < previewHeight; ++y)
+            std::memcpy(bitmap.getLinePointer(y), pixels.data() + y * previewWidth * 4, previewWidth * 4);
         output.push_back({from + index, std::move(image)});
     }
     return Result::ok();
@@ -125,7 +189,7 @@ Result probePicture(const File& file, PictureSource& source, const std::atomic_b
     std::vector<std::int64_t> timestamps;
     int timebaseNumerator = 0, timebaseDenominator = 0;
     bool h264 = false;
-    std::int64_t shortest = 0, longest = 0;
+    std::int64_t shortest = 0, longest = 0, reorderLead = 0;
     while (!packetStream.isExhausted() && (!cancel || !cancel->load())) {
         const auto line = packetStream.readNextLine().trim();
         if (line.startsWith("#tb 0: ")) {
@@ -136,6 +200,7 @@ Result probePicture(const File& file, PictureSource& source, const std::atomic_b
             h264 = true;
         } else if (line.startsWith("0,")) {
             const auto parts = StringArray::fromTokens(line, ",", {});
+            const auto dts = parts[1].trim();
             const auto pts = parts[2].trim();
             const auto duration = parts[3].trim();
             if (parts.size() < 6 || pts.isEmpty() || !pts.containsOnly("-0123456789")
@@ -145,6 +210,10 @@ Result probePicture(const File& file, PictureSource& source, const std::atomic_b
             if (value < -1000000000000LL || value > 1000000000000LL)
                 return Result::fail("Picture timestamps exceed the supported range.");
             timestamps.push_back(value);
+            const auto decoding = dts.getLargeIntValue();
+            if (dts.isNotEmpty() && dts.containsOnly("-0123456789")
+                && decoding >= -1000000000000LL && decoding <= 1000000000000LL)
+                reorderLead = std::max(reorderLead, value - decoding);
             const auto length = duration.getLargeIntValue();
             if (length > 0) {
                 shortest = shortest == 0 ? length : std::min(shortest, length);
@@ -190,7 +259,7 @@ Result probePicture(const File& file, PictureSource& source, const std::atomic_b
     Picture picture{file.getFullPathName().toStdString(), rate, static_cast<Frame>(timestamps.size()), label};
     if (auto problem = picture.validate(); !problem.empty())
         return Result::fail(asText(problem));
-    PictureSource candidate{std::move(picture), timebaseNumerator, timebaseDenominator, std::move(timestamps)};
+    PictureSource candidate{std::move(picture), timebaseNumerator, timebaseDenominator, std::move(timestamps), reorderLead};
     std::vector<Decoded> firstFrame;
     if (const auto result = decode(candidate, 0, 1, firstFrame, cancel); result.failed())
         return result;
