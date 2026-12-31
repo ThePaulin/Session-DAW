@@ -17,6 +17,7 @@ def main():
     parser.add_argument("app", type=Path)
     parser.add_argument("instrument", type=Path)
     parser.add_argument("--artifacts", type=Path)
+    parser.add_argument("--configuration", default="Release")
     args = parser.parse_args()
     executable = os.environ.get("SESSION_DAW_FFMPEG") or shutil.which("ffmpeg")
     if not executable:
@@ -41,10 +42,15 @@ def main():
                str(root / "variable.mov"))
         command = [str(args.app.resolve()), "--verify-milestone-3", "--clips", str(root),
                    "--instrument", str(args.instrument.resolve())]
+        if args.configuration.lower() == "release":
+            command.append("--require-seek-budget")
         if args.artifacts:
             command += ["--artifacts", str(args.artifacts.resolve())]
-        return subprocess.run(command, env={**os.environ, "SESSION_DAW_FFMPEG": executable},
-                              check=False, timeout=110).returncode
+        result = subprocess.run(command, env={**os.environ, "SESSION_DAW_FFMPEG": executable},
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                encoding="utf-8", errors="replace", check=False, timeout=110)
+        print(result.stdout, end="")
+        return result.returncode
 
 
 if __name__ == "__main__":

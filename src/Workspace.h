@@ -44,7 +44,8 @@ public:
 #if SESSION_DAW_TESTS
     void verifyInterface(const juce::File& artifacts);
     void verifyMilestone2(const juce::File& instrument, const juce::File& artifacts, bool benchmark);
-    void verifyMilestone3(const juce::File& clips, const juce::File& instrument, const juce::File& artifacts);
+    void verifyMilestone3(const juce::File& clips, const juce::File& instrument, const juce::File& artifacts,
+                          bool requireSeekBudget);
 #endif
 
 private:

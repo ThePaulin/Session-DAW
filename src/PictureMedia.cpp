@@ -16,6 +16,7 @@
  #include <crt_externs.h>
  #include <cerrno>
  #include <fcntl.h>
+ #include <pthread.h>
  #include <signal.h>
  #include <spawn.h>
  #include <sys/wait.h>
@@ -306,6 +307,7 @@ struct PicturePreview::Worker {
     void work()
     {
 #if JUCE_MAC
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
         MacPictureDecoder nativeDecoder;
 #endif
         std::unique_lock lock(mutex);
@@ -450,6 +452,8 @@ void PicturePreview::handleAsyncUpdate()
         if (const auto* next = worker->lookup(*wantedFrame)) {
             image = next->image;
             nativeFrame = next->native;
+            if (presentedFrame != wantedFrame)
+                presentedAt = std::chrono::steady_clock::now();
             presentedFrame = wantedFrame;
         }
     repaint();

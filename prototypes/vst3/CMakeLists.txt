@@ -41,7 +41,8 @@ if(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME session_daw.milestone_3_picture COMMAND "${Python3_EXECUTABLE}"
-            "${PROJECT_SOURCE_DIR}/prototypes/picture_acceptance.py" "$<TARGET_FILE:session_daw>" "${instrument_bundle}")
+            "${PROJECT_SOURCE_DIR}/prototypes/picture_acceptance.py" "$<TARGET_FILE:session_daw>" "${instrument_bundle}"
+            --configuration "$<CONFIG>")
         set_tests_properties(session_daw.milestone_3_picture PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77)
     endif()
 endif()

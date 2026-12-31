@@ -4,6 +4,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <vector>
 
@@ -33,6 +34,7 @@ public:
     std::optional<Frame> shownFrame() const { return presentedFrame; }
     const juce::Image& shownImage() const { return image; }
     bool shownUsingNativeDecoder() const { return nativeFrame; }
+    auto shownAt() const { return presentedAt; }
     const juce::String& failure() const { return error; }
 
 private:
@@ -41,6 +43,7 @@ private:
     std::unique_ptr<Worker> worker;
     std::optional<Frame> wantedFrame, presentedFrame;
     juce::Image image;
+    std::chrono::steady_clock::time_point presentedAt;
     bool nativeFrame{};
     juce::String message{"Import a picture to start."}, error;
 };

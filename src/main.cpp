@@ -6,7 +6,8 @@
 #if SESSION_DAW_TESTS
 int runMilestoneTests(const juce::File& artifacts, bool liveAudio);
 int runMilestone2Tests(const juce::File& fixture, const juce::File& artifacts, bool benchmark);
-int runMilestone3Tests(const juce::File& clips, const juce::File& instrument, const juce::File& artifacts);
+int runMilestone3Tests(const juce::File& clips, const juce::File& instrument, const juce::File& artifacts,
+                       bool requireSeekBudget);
 #endif
 
 namespace {
@@ -34,7 +35,8 @@ public:
                 return i >= 0 && i + 1 < args.size()
                     ? juce::File::getCurrentWorkingDirectory().getChildFile(args[i + 1]) : juce::File{};
             };
-            setApplicationReturnValue(runMilestone3Tests(readPath("--clips"), readPath("--instrument"), artifacts));
+            setApplicationReturnValue(runMilestone3Tests(readPath("--clips"), readPath("--instrument"), artifacts,
+                                                         args.contains("--require-seek-budget")));
             quit();
             return;
         }
