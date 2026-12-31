@@ -12,7 +12,9 @@ Session DAW 0.4.0 adds the Arrange video track, source-frame markers, a transpor
 6. Click **Preview Fit** to compare target timecodes with proposed beats, predicted frames and signed errors. Positive error means the proposed beat is late. The conductor edit list includes added, changed and removed events. Failed constraints appear beside their hits. Apply a feasible proposal and undo once to restore the original tempo and meter together.
 7. Reopen the cue and check the displayed source frame. If the file moved, select the Video row and choose **Relink Picture**. Relinking requires the same frame rate and frame count and preserves placement and labels. Replacement reads the new file's timing and retains source frame indices for existing markers. Removing the clip converts its markers to musical positions.
 
-The decoder uses presentation timestamps and decodes forward from a preceding keyframe. Input with irregular packet cadence needs to be conformed to one of the supported rates before import. The preview uses video from the source file and Session DAW audio for the cue. The calculator searches a bounded set of beat, tempo and legal barline meter candidates and reports the closest candidate it found when a fit misses constraints.
+FFmpeg indexes source timestamps on both platforms and handles Windows decoding. On macOS, AVFoundation can reuse an open clip to serve frame-accurate preview requests. FFmpeg decodes from a preceding keyframe when native decoding cannot provide the indexed frame. Input with irregular packet cadence needs to be conformed before import. [AVFoundation frame precision](https://developer.apple.com/documentation/avfoundation/creating-images-from-a-video-asset)
+
+The preview uses video from the source file and Session DAW audio for the cue. The calculator searches a bounded set of beat, tempo and legal barline meter candidates and reports the closest candidate it found when a fit misses constraints.
 
 ## Automated checks
 

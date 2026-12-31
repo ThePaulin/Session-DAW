@@ -32,6 +32,7 @@ public:
 
     std::optional<Frame> shownFrame() const { return presentedFrame; }
     const juce::Image& shownImage() const { return image; }
+    bool shownUsingNativeDecoder() const { return nativeFrame; }
     const juce::String& failure() const { return error; }
 
 private:
@@ -40,6 +41,7 @@ private:
     std::unique_ptr<Worker> worker;
     std::optional<Frame> wantedFrame, presentedFrame;
     juce::Image image;
+    bool nativeFrame{};
     juce::String message{"Import a picture to start."}, error;
 };
 

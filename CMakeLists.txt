@@ -33,6 +33,16 @@ target_compile_definitions(session_daw PRIVATE
 )
 target_link_libraries(session_daw PRIVATE session_model juce::juce_audio_devices juce::juce_audio_processors)
 
+if(APPLE)
+    enable_language(OBJCXX)
+    set_target_properties(session_daw PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
+    target_sources(session_daw PRIVATE src/PictureMac.mm)
+    set_source_files_properties(src/PictureMac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    find_library(session_daw_avfoundation AVFoundation REQUIRED)
+    find_library(session_daw_coremedia CoreMedia REQUIRED)
+    target_link_libraries(session_daw PRIVATE ${session_daw_avfoundation} ${session_daw_coremedia})
+endif()
+
 if(MSVC)
     target_compile_options(session_model PRIVATE /utf-8)
     target_compile_options(session_daw PRIVATE /utf-8)

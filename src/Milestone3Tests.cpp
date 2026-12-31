@@ -293,6 +293,7 @@ void Workspace::verifyMilestone3(const File& clips, const File& instrument, cons
         check(asText(session().picture->startTimecode) == originalCode, "import embedded nonzero timecode");
         waitFrame(0);
         std::vector<double> timings;
+        int nativeSeeks = 0;
         // Reload the decoder between measured seeks to measure random access
         // without frame-cache hits. The live UI loop services the notification.
         for (const Frame frame : {0, 58, 12, 119, 11, 60, 1, 118, 13, 57, 0, 119, 96, 49, 108, 25, 56, 82, 3, 67}) {
@@ -302,11 +303,13 @@ void Workspace::verifyMilestone3(const File& clips, const File& instrument, cons
             seekFrame(frame);
             waitFrame(frame);
             timings.push_back(std::chrono::duration<double, std::milli>(Steady::now() - start).count());
+            if (picturePreview.shownUsingNativeDecoder())
+                ++nativeSeeks;
         }
         std::ranges::sort(timings);
         const auto p95 = timings[18];
         std::cout << "PICTURE " << rate.numerator << "/" << rate.denominator
-                  << " seeks=20 worst_frame_error=0 p95_ms=" << p95 << std::endl;
+                  << " seeks=20 worst_frame_error=0 p95_ms=" << p95 << " native_seeks=" << nativeSeeks << std::endl;
         check(p95 <= 100, "100 ms p95 picture seek budget");
 
         seekFrame(58);

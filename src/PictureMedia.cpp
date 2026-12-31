@@ -12,6 +12,7 @@
 #include <thread>
 
 #if JUCE_MAC
+ #include "PictureMac.h"
  #include <crt_externs.h>
  #include <cerrno>
  #include <fcntl.h>
@@ -96,7 +97,7 @@ Result run(const StringArray& args, std::chrono::steady_clock::duration timeout,
 #endif
 }
 
-struct Decoded { Frame frame; Image image; };
+struct Decoded { Frame frame; Image image; bool native{}; };
 
 Result decode(const PictureSource& source, Frame from, Frame count, std::vector<Decoded>& output,
               const std::atomic_bool* cancel)
@@ -296,14 +297,17 @@ struct PicturePreview::Worker {
     std::atomic_bool cancelTask{};
     std::thread thread;
 
-    Image lookup(Frame index) const
+    const Decoded* lookup(Frame index) const
     {
         const auto item = std::ranges::find(cache, index, &Decoded::frame);
-        return item == cache.end() ? Image{} : item->image;
+        return item == cache.end() ? nullptr : &*item;
     }
 
     void work()
     {
+#if JUCE_MAC
+        MacPictureDecoder nativeDecoder;
+#endif
         std::unique_lock lock(mutex);
         while (!closing) {
             ready.wait(lock, [&] { return closing || dirty; });
@@ -332,16 +336,23 @@ struct PicturePreview::Worker {
                 continue;
             auto first = *desired;
             if (playing)
-                while (first < source->picture.frames && first <= *desired + reserveFrames && lookup(first).isValid())
+                while (first < source->picture.frames && first <= *desired + reserveFrames && lookup(first))
                     ++first;
             if (first >= source->picture.frames || first == failed || (first != *desired && first > *desired + reserveFrames)
-                || lookup(first).isValid())
+                || lookup(first))
                 continue;
             const auto count = std::min(playing ? batchSize : Frame{1}, source->picture.frames - first);
             auto clip = source;
             lock.unlock();
             std::vector<Decoded> decoded;
-            const auto result = decode(*clip, first, count, decoded, &cancelTask);
+#if JUCE_MAC
+            std::vector<Image> nativeFrames;
+            if (nativeDecoder.decode(clip, first, count, nativeFrames, cancelTask))
+                for (auto& frame : nativeFrames)
+                    decoded.push_back({first + static_cast<Frame>(decoded.size()), std::move(frame), true});
+#endif
+            const auto result = decoded.empty() && !cancelTask.load()
+                ? decode(*clip, first, count, decoded, &cancelTask) : Result::ok();
             lock.lock();
             if (closing || cancelTask.load() || source != clip)
                 continue;
@@ -398,6 +409,7 @@ void PicturePreview::setSource(std::shared_ptr<const PictureSource> source)
     wantedFrame.reset();
     presentedFrame.reset();
     image = {};
+    nativeFrame = false;
     error.clear();
     repaint();
 }
@@ -423,6 +435,7 @@ void PicturePreview::showFrame(std::optional<Frame> frame, bool playing, bool di
     }
     if (discontinuity || !frame || (wantedFrame && *frame < *wantedFrame)) {
         image = {};
+        nativeFrame = false;
         presentedFrame.reset();
     }
     wantedFrame = frame;
@@ -434,8 +447,9 @@ void PicturePreview::handleAsyncUpdate()
     std::lock_guard lock(worker->mutex);
     error = wantedFrame == worker->failed ? worker->error : String{};
     if (wantedFrame)
-        if (auto next = worker->lookup(*wantedFrame); next.isValid()) {
-            image = std::move(next);
+        if (const auto* next = worker->lookup(*wantedFrame)) {
+            image = next->image;
+            nativeFrame = next->native;
             presentedFrame = wantedFrame;
         }
     repaint();
