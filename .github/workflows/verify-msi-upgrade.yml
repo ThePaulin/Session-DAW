@@ -1,0 +1,79 @@
+name: Verify Windows MSI upgrade
+
+on:
+  push:
+    branches: [codex/milestone-0-msi-upgrade]
+    paths: [.github/workflows/verify-msi-upgrade.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  upgrade:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Download the exact test installers from the drafts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $packages = @(
+            @{ Version = '0.1.0'; Tag = 'milestone-0-installers-52868022643-1'; Hash = '240f06bc07cd191a1e52bd1b7b04b3dacb95ce7797329f5b2ee643877a74af75' }
+            @{ Version = '0.1.1'; Tag = 'milestone-0-installers-52885444371-1'; Hash = '40b5eadc025c5543acbeb28306746a4b113671c8b4f529154fed0433a7c4b04a' }
+          )
+          foreach ($package in $packages) {
+            $name = "Session-DAW-Feasibility-$($package.Version)-Windows-AMD64.msi"
+            gh release download $package.Tag --pattern $name --dir $env:RUNNER_TEMP
+            if ($LASTEXITCODE -ne 0) { throw "Download failed for $name" }
+            $file = Join-Path $env:RUNNER_TEMP $name
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $package.Hash) {
+              throw "Checksum mismatch for $name"
+            }
+          }
+
+      - name: Verify upgrade, fixture playback, and preservation of patch data
+        run: |
+          $name = 'Session DAW Feasibility'
+          $app = Join-Path $env:ProgramFiles "$name\$name.exe"
+          $data = Join-Path $env:APPDATA $name
+          $patch = Join-Path $data 'upgrade-verification.kontakt-state'
+          $registry = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+
+          function Run-Installer($operation, $version) {
+            $package = Join-Path $env:RUNNER_TEMP "Session-DAW-Feasibility-$version-Windows-AMD64.msi"
+            $log = Join-Path $env:RUNNER_TEMP "session-daw-$version-msi.log"
+            $arguments = @($operation, ('"' + $package + '"'), '/qn', '/norestart', '/L*v', ('"' + $log + '"'))
+            $result = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $arguments
+            if ($result.ExitCode -ne 0) {
+              if (Test-Path $log) { Get-Content $log -Tail 80 }
+              throw "MSI operation failed for $version ($($result.ExitCode))"
+            }
+          }
+
+          function Check-InstalledVersion($version) {
+            $entries = @(Get-ItemProperty $registry -ErrorAction SilentlyContinue | Where-Object DisplayName -eq $name)
+            if ($entries.Count -ne 1 -or [version]::Parse($entries[0].DisplayVersion).ToString(3) -ne $version) {
+              throw "Expected exactly one Windows Installer registration for $version"
+            }
+            $test = Start-Process $app -Wait -PassThru -ArgumentList '--self-test'
+            if ($test.ExitCode -ne 0) { throw "Installed fixture test failed for $version ($($test.ExitCode))" }
+            Write-Output "One registered installation of $version. Its fixture test passed."
+          }
+
+          Run-Installer '/i' '0.1.0'
+          Check-InstalledVersion '0.1.0'
+          New-Item -ItemType Directory -Path $data -Force | Out-Null
+          [IO.File]::WriteAllBytes($patch, [byte[]] (0, 1, 2, 42, 128, 255))
+          $original = (Get-FileHash $patch -Algorithm SHA256).Hash
+
+          Run-Installer '/i' '0.1.1'
+          Check-InstalledVersion '0.1.1'
+          if ((Get-FileHash $patch -Algorithm SHA256).Hash -ne $original) { throw 'Upgrade changed the patch data' }
+          Run-Installer '/x' '0.1.1'
+          if (Test-Path $app) { throw 'Uninstall left the executable in place' }
+          if ((Get-FileHash $patch -Algorithm SHA256).Hash -ne $original) { throw 'Uninstall changed the patch data' }
+          Write-Output 'The upgrade replaced 0.1.0 with 0.1.1 and preserved the local patch-state file.'
