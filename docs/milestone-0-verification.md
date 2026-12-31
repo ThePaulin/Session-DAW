@@ -9,7 +9,7 @@
 | Installed test app and packaged VST3 fixtures | Pass from the mounted arm64 disk image | MSI install, installed-app self-test, and uninstall passed |
 | 1080p H.264/MOV seek and timecode | 52 of 52 seeks matched locally and in CI | 52 of 52 seeks matched |
 | Conductor score and B-flat clarinet part | Verovio SVG and LilyPond PDF generated locally; Verovio SVG verified in CI | Verovio SVG verified |
-| Licensed Kontakt recall, playback, and effect routing | Manual test pending | Manual test pending |
+| Licensed Kontakt recall, playback, and effect routing | Deferred and open. Kontakt could not be installed on the test Mac. | Manual pass. Patch save and recall worked, MIDI triggered Kontakt, and the processed result was audible. |
 
 The native build results are for `018c656`. [GitHub Actions run](https://github.com/ThePaulin/Session-DAW/actions/runs/52863405884)
 
@@ -105,10 +105,16 @@ lilypond --output=build/evidence/notation build/evidence/notation/conductor.ly
 
 ## Manual Kontakt acceptance
 
+On Windows x64, the tester installed and ran `0.1.0`, loaded a Kontakt patch, saved it, recalled it, and heard the processed MIDI test result. Windows reported the app as unresponsive during patch save and recall. Running the MIDI test immediately after recall could fail before the same test succeeded after a wait. The test established Kontakt compatibility on the Windows machine and exposed a save, recall, and readiness issue for the host.
+
+In `0.1.1`, a Kontakt helper process handles patch state on its VST3 UI thread. The main window can display progress while the helper saves or recalls the patch. The MIDI test retries silent output for up to 45 seconds on the same prepared instance. The packaged fixture test verifies saving, recalling, retrying after a silent attempt, and returning audio from the helper. Retest the responsiveness and early MIDI test with the licensed Windows patch. [VST3 UI-thread requirements](https://steinbergmedia.github.io/vst3_doc/vstinterfaces/classSteinberg_1_1Vst_1_1IComponent.html)
+
+The licensed macOS Kontakt test is deferred because Kontakt could not be installed on the test Mac. Development may proceed while that check remains open. Repeat the licensed patch test when Kontakt is available on macOS. The macOS native build, fixture suite, and installer verification remain passed.
+
 1. Install **Session DAW Feasibility** and open it. Choose **Browse Kontakt** and select the installed VST3 bundle. Common locations are `/Library/Audio/Plug-Ins/VST3` on macOS and `C:\Program Files\Common Files\VST3` on Windows. Use an authorized library with the same patch on both platforms.
-2. Choose **Load Patch**. Load the patch in Kontakt, wait for its samples to load, and close its editor. The app saves the state locally.
-3. Choose **Recall Patch**. Confirm that the fresh Kontakt instance displays the same patch. Wait for its samples to load, then close the editor.
-4. Choose **Run MIDI Test**. The app triggers MIDI note 60 and reports peaks before and after the gain plug-in. A pass requires activity from Kontakt and an effect output equal to 25% of its input within the fixture tolerance. **Play Result** plays the processed signal on the default device.
+2. Choose **Load Patch**. Load the patch in Kontakt and close its editor. Confirm that the main window remains responsive and shows save progress until the state is saved locally.
+3. Choose **Recall Patch**. Confirm that the main window shows recall progress and that the fresh Kontakt instance displays the same patch. Close the editor.
+4. Choose **Run MIDI Test** as soon as it becomes available. The app sends MIDI note 60 and retries if Kontakt is still silent. A pass requires activity from Kontakt and an effect output equal to 25% of its input within the fixture tolerance. **Play Result** plays the processed signal on the default device.
 5. Repeat on the other OS. Record the OS and CPU, Kontakt version, library and patch names, patch recall result, and the displayed test result.
 
-The prototype checks passed on both CI environments. The exit gate remains open pending licensed patch recall on both desktop systems. Longer picture imports, physical audio/MIDI hardware behavior, signing and notarization, and distribution licensing remain open risks.
+The prototype checks passed on both CI environments. The Windows licensed Kontakt test passed with the responsiveness issue above. The macOS licensed Kontakt test remains open as a deferred acceptance item. Longer picture imports, physical audio/MIDI hardware behavior, signing and notarization, and distribution licensing remain open risks.

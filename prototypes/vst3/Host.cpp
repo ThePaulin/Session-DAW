@@ -9,6 +9,7 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -87,12 +88,17 @@ void requireEditor(juce::AudioPluginInstance& plugin)
             "Plug-in editor did not initialize: " + plugin.getName().toStdString());
 }
 
-juce::AudioProcessorParameter& level(juce::AudioPluginInstance& plugin)
+juce::AudioProcessorParameter& fixtureParameter(juce::AudioPluginInstance& plugin, const juce::String& name)
 {
     for (auto* parameter : plugin.getParameters())
-        if (parameter->getName(64) == "Level")
+        if (parameter->getName(64) == name)
             return *parameter;
-    throw std::runtime_error("Fixture is missing its Level parameter");
+    throw std::runtime_error("Fixture is missing its " + name.toStdString() + " parameter");
+}
+
+juce::AudioProcessorParameter& level(juce::AudioPluginInstance& plugin)
+{
+    return fixtureParameter(plugin, "Level");
 }
 
 juce::MemoryBlock stateOf(juce::AudioPluginInstance& plugin)
@@ -139,18 +145,37 @@ struct RenderResult
 
 constexpr int renderBlocks = 375;
 
-RenderResult render(juce::AudioPluginInstance& instrument, juce::AudioPluginInstance& effect,
-                    bool fixtures, juce::AudioBuffer<float>* recording = nullptr)
+class PreparedProbe
+{
+public:
+    PreparedProbe(juce::AudioPluginInstance& synth, juce::AudioPluginInstance& insert)
+        : instrument(synth), effect(insert)
+    {
+        require(instrument.getTotalNumOutputChannels() >= 2 && effect.getTotalNumInputChannels() == 2
+                    && effect.getTotalNumOutputChannels() == 2,
+                "Probe needs a stereo effect and a stereo instrument output");
+        instrument.setNonRealtime(true);
+        effect.setNonRealtime(true);
+        instrument.prepareToPlay(sampleRate, blockSize);
+        effect.prepareToPlay(sampleRate, blockSize);
+    }
+
+    ~PreparedProbe()
+    {
+        effect.releaseResources();
+        instrument.releaseResources();
+    }
+
+    RenderResult renderNote(bool fixtures, juce::AudioBuffer<float>* recording = nullptr);
+
+private:
+    juce::AudioPluginInstance& instrument;
+    juce::AudioPluginInstance& effect;
+};
+
+RenderResult PreparedProbe::renderNote(bool fixtures, juce::AudioBuffer<float>* recording)
 {
     const auto channels = instrument.getTotalNumOutputChannels();
-    require(channels >= 2 && effect.getTotalNumInputChannels() == 2
-                         && effect.getTotalNumOutputChannels() == 2,
-            "Probe needs a stereo effect and a stereo instrument output");
-    instrument.setNonRealtime(true);
-    effect.setNonRealtime(true);
-    instrument.prepareToPlay(sampleRate, blockSize);
-    effect.prepareToPlay(sampleRate, blockSize);
-
     juce::AudioBuffer<float> instrumentAudio(std::max(channels, instrument.getTotalNumInputChannels()),
                                              blockSize);
     juce::AudioBuffer<float> effectAudio(2, blockSize);
@@ -200,9 +225,6 @@ RenderResult render(juce::AudioPluginInstance& instrument, juce::AudioPluginInst
         }
     }
 
-    instrument.releaseResources();
-    effect.releaseResources();
-    require(signalPeak > tolerance && effectPeak > tolerance, "MIDI did not produce processed audio");
     require(largestError < tolerance, "Effect output does not match 25% of the instrument signal");
     if (fixtures)
         require(silentPeak < tolerance, "Fixture audio leaked past its sample-accurate note boundaries");
@@ -210,6 +232,20 @@ RenderResult render(juce::AudioPluginInstance& instrument, juce::AudioPluginInst
     std::sort(durationMs.begin(), durationMs.end());
     const auto p95 = static_cast<size_t>(std::ceil(0.95 * durationMs.size())) - 1;
     return { signalPeak, effectPeak, durationMs[p95], durationMs.back() };
+}
+
+bool hasProcessedAudio(const RenderResult& result)
+{
+    return result.dryPeak > tolerance && result.wetPeak > tolerance;
+}
+
+RenderResult render(juce::AudioPluginInstance& instrument, juce::AudioPluginInstance& effect,
+                    bool fixtures)
+{
+    PreparedProbe probe(instrument, effect);
+    const auto result = probe.renderNote(fixtures);
+    require(hasProcessedAudio(result), "MIDI did not produce processed audio");
+    return result;
 }
 
 class EditorWindow final : public juce::DocumentWindow
@@ -346,10 +382,352 @@ juce::File packagedPlugin(const juce::String& name)
     return plugins.getChildFile(name + ".vst3");
 }
 
+enum class PatchAction { load, loadFixture, recall, closeEditor, test };
+enum class PatchEvent { connected, editor, saving, saved, recalled, waiting, passed, testFailed, failed, stopped };
+
+constexpr auto workerArgument = "--kontakt-worker";
+constexpr auto noteReadyTimeout = std::chrono::seconds(45);
+
+// VST3 state and editor calls run on the plug-in host's UI thread. Keep that
+// thread in a separate process so Session can repaint during those calls.
+class PatchConnection final : public juce::InterprocessConnection
+{
+public:
+    using Receive = std::function<void(juce::MemoryInputStream&)>;
+
+    PatchConnection(Receive receive, std::function<void()> lost)
+        : onReceive(std::move(receive)), onLost(std::move(lost)) {}
+
+    ~PatchConnection() override { disconnect(-1, Notify::no); }
+
+    void connectionMade() override {}
+    void connectionLost() override { onLost(); }
+    void messageReceived(const juce::MemoryBlock& data) override
+    {
+        if (data.getSize() > 0)
+        {
+            juce::MemoryInputStream message(data, false);
+            onReceive(message);
+        }
+    }
+
+private:
+    Receive onReceive;
+    std::function<void()> onLost;
+};
+
+class PatchClient final : private juce::Timer
+{
+public:
+    using Receive = std::function<void(PatchEvent, juce::MemoryInputStream&)>;
+
+    explicit PatchClient(Receive receive) : onReceive(std::move(receive)) {}
+    ~PatchClient() override { stop(); }
+
+    void request(PatchAction action, const juce::File& bundle = {}, const juce::File& state = {})
+    {
+        juce::MemoryOutputStream message;
+        message.writeByte(static_cast<char>(action));
+        message.writeString(bundle.getFullPathName());
+        message.writeString(state.getFullPathName());
+
+        if (!worker.isRunning() || connection == nullptr || !connected)
+        {
+            require(action == PatchAction::load || action == PatchAction::loadFixture || action == PatchAction::recall,
+                    "Open or recall a patch before running the test.");
+            start(message.getMemoryBlock());
+        }
+        else
+        {
+            require(connection->sendMessage(message.getMemoryBlock()),
+                    "Kontakt host disconnected. Recall the patch to try again.");
+        }
+        deadline = Clock::now() + std::chrono::minutes(3);
+    }
+
+    void stop()
+    {
+        stopTimer();
+        deadline.reset();
+        connection.reset();
+        if (worker.isRunning())
+            worker.kill();
+        connected = false;
+    }
+
+private:
+    void start(const juce::MemoryBlock& request)
+    {
+        stop();
+        pending = request;
+        const auto pipe = "sessionKontakt" + juce::Uuid().toString();
+        auto candidate = std::make_unique<PatchConnection>(
+            [this](juce::MemoryInputStream& message) { receive(message); }, [] {});
+        require(candidate->createPipe(pipe, -1, true), "Could not open the Kontakt host connection.");
+        const auto executable = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+        require(worker.start({ executable.getFullPathName(), workerArgument, pipe }, 0),
+                "Could not start the Kontakt host.");
+        connection = std::move(candidate);
+        startTimer(250);
+    }
+
+    void receive(juce::MemoryInputStream& message)
+    {
+        if (!isTimerRunning())
+            return;
+        const auto event = static_cast<PatchEvent>(message.readByte());
+        switch (event)
+        {
+            case PatchEvent::connected:
+                connected = connection->sendMessage(pending);
+                if (!connected)
+                    reportStop("Could not send the patch request to the Kontakt host.");
+                return;
+            case PatchEvent::saving:
+            case PatchEvent::waiting:
+                deadline = Clock::now() + std::chrono::minutes(3);
+                break;
+            default:
+                deadline.reset();
+                break;
+        }
+        onReceive(event, message);
+    }
+
+    void timerCallback() override
+    {
+        if (!worker.isRunning())
+            reportStop("Kontakt host closed. Load or recall the patch to try again.");
+        else if (deadline && Clock::now() >= *deadline)
+            reportStop("Kontakt did not finish the operation. Load or recall the patch to try again.");
+    }
+
+    void reportStop(const juce::String& description)
+    {
+        // Defer pipe destruction when this is called from a pipe callback.
+        stopTimer();
+        connected = false;
+        if (worker.isRunning())
+            worker.kill();
+        juce::MemoryOutputStream data;
+        data.writeString(description);
+        const auto bytes = data.getMemoryBlock();
+        juce::MemoryInputStream message(bytes, false);
+        onReceive(PatchEvent::stopped, message);
+    }
+
+    Receive onReceive;
+    juce::ChildProcess worker;
+    std::unique_ptr<PatchConnection> connection;
+    juce::MemoryBlock pending;
+    std::optional<Clock::time_point> deadline;
+    bool connected = false;
+};
+
+class KontaktWorker final : private juce::Timer
+{
+public:
+    KontaktWorker()
+        : connection([this](juce::MemoryInputStream& message) { receive(message); },
+                     [] { juce::JUCEApplicationBase::quit(); }) {}
+
+    bool connect(const juce::String& pipe)
+    {
+        if (!connection.connectToPipe(pipe, -1))
+            return false;
+        send(PatchEvent::connected);
+        return true;
+    }
+
+private:
+    void receive(juce::MemoryInputStream& message)
+    {
+        const auto action = static_cast<PatchAction>(message.readByte());
+        try
+        {
+            switch (action)
+            {
+                case PatchAction::load:
+                case PatchAction::loadFixture:
+                case PatchAction::recall:
+                {
+                    const juce::File bundle(message.readString());
+                    destination = juce::File(message.readString());
+                    openPatch(bundle, action);
+                    break;
+                }
+                case PatchAction::closeEditor:
+                    finishEditor();
+                    break;
+                case PatchAction::test:
+                    startTest();
+                    break;
+            }
+        }
+        catch (const std::exception& error)
+        {
+            send(action == PatchAction::test ? PatchEvent::testFailed : PatchEvent::failed,
+                 juce::String::fromUTF8(error.what()));
+        }
+    }
+
+    void openPatch(const juce::File& bundle, PatchAction action)
+    {
+        require(window == nullptr && probe == nullptr, "Kontakt is already handling a request.");
+        recalled = action == PatchAction::recall;
+        // Release the previous instance before opening a fresh one for recall.
+        plugin.reset();
+        auto candidate = host.open(host.discover(bundle, true));
+        if (recalled)
+        {
+            juce::MemoryBlock state;
+            require(destination.loadFileAsData(state), "Could not read the saved Kontakt state.");
+            restore(*candidate, state);
+        }
+        if (action == PatchAction::loadFixture)
+            fixtureParameter(*candidate, "Delay First Note").setValueNotifyingHost(1.0f);
+        editor.reset(candidate->createEditorIfNeeded());
+        require(editor != nullptr, "Kontakt could not create its editor.");
+        plugin = std::move(candidate);
+        const auto title = recalled ? "Verify the recalled patch, then close this window"
+                                    : "Load the patch, then close this window to save it";
+        window = std::make_unique<EditorWindow>(title, editor.get(), [this]
+        {
+            // Close from the event loop after the window's own callback returns.
+            window->setVisible(false);
+            juce::MessageManager::callAsync([this] { finishEditor(); });
+        });
+        window->toFront(true);
+        send(PatchEvent::editor);
+    }
+
+    void finishEditor()
+    {
+        if (window == nullptr)
+            return;
+
+        if (!recalled)
+            send(PatchEvent::saving);
+        window.reset();
+        editor.reset();
+        if (recalled)
+        {
+            send(PatchEvent::recalled);
+            return;
+        }
+        try
+        {
+            const auto state = stateOf(*plugin);
+            require(destination.getParentDirectory().createDirectory().wasOk()
+                        && destination.replaceWithData(state.getData(), state.getSize()),
+                    "Could not save the Kontakt state.");
+            plugin.reset();
+            send(PatchEvent::saved);
+        }
+        catch (const std::exception& error)
+        {
+            send(PatchEvent::failed, juce::String::fromUTF8(error.what()));
+        }
+    }
+
+    void startTest()
+    {
+        require(recalled && plugin != nullptr && window == nullptr && probe == nullptr,
+                "Recall the patch before running the MIDI test.");
+        effect = host.open(host.discover(packagedPlugin("Session Test Gain"), false));
+        level(*effect).setValueNotifyingHost(0.25f);
+        probe = std::make_unique<PreparedProbe>(*plugin, *effect);
+        audio.setSize(2, renderBlocks * blockSize);
+        testDeadline = Clock::now() + noteReadyTimeout;
+        waitingForAudio = false;
+        startTimer(500);
+    }
+
+    void timerCallback() override
+    {
+        try
+        {
+            const auto result = probe->renderNote(false, &audio);
+            if (hasProcessedAudio(result))
+            {
+                finishTest();
+                juce::MemoryOutputStream reply;
+                reply.writeByte(static_cast<char>(PatchEvent::passed));
+                reply.writeString("PASS  Kontakt responded to MIDI note 60 and the VST3 gain processed the signal.\n"
+                                  "Input peak " + juce::String(result.dryPeak, 5)
+                                  + "   Output peak " + juce::String(result.wetPeak, 5)
+                                  + "   Offline block p95 " + juce::String(result.p95Ms, 3) + " ms");
+                for (int channel = 0; channel < 2; ++channel)
+                    reply.write(audio.getReadPointer(channel), sizeof(float) * audio.getNumSamples());
+                connection.sendMessage(reply.getMemoryBlock());
+            }
+            else if (Clock::now() >= testDeadline)
+            {
+                finishTest();
+                send(PatchEvent::testFailed, "Kontakt produced no audible test output within 45 seconds. "
+                                            "Check that the patch is loaded and responds to MIDI note 60, then retry.");
+            }
+            else if (!waitingForAudio)
+            {
+                waitingForAudio = true;
+                send(PatchEvent::waiting);
+            }
+        }
+        catch (const std::exception& error)
+        {
+            finishTest();
+            send(PatchEvent::testFailed, juce::String::fromUTF8(error.what()));
+        }
+    }
+
+    void finishTest()
+    {
+        stopTimer();
+        probe.reset();
+        effect.reset();
+    }
+
+    void send(PatchEvent event, const juce::String& description = {})
+    {
+        juce::MemoryOutputStream reply;
+        reply.writeByte(static_cast<char>(event));
+        reply.writeString(description);
+        connection.sendMessage(reply.getMemoryBlock());
+    }
+
+    // Disconnect before destroying the plug-in and window members.
+    Host host;
+    juce::File destination;
+    std::unique_ptr<juce::AudioPluginInstance> plugin;
+    std::unique_ptr<juce::AudioPluginInstance> effect;
+    std::unique_ptr<PreparedProbe> probe;
+    std::unique_ptr<juce::AudioProcessorEditor> editor;
+    std::unique_ptr<EditorWindow> window;
+    juce::AudioBuffer<float> audio;
+    Clock::time_point testDeadline;
+    bool recalled = false;
+    bool waitingForAudio = false;
+    PatchConnection connection;
+};
+
+void readProbeAudio(juce::MemoryInputStream& message, juce::AudioBuffer<float>& audio)
+{
+    constexpr auto samples = renderBlocks * blockSize;
+    constexpr auto channelBytes = static_cast<int>(sizeof(float) * samples);
+    require(message.getNumBytesRemaining() == 2 * channelBytes, "Kontakt test audio was incomplete.");
+    audio.setSize(2, samples);
+    for (int channel = 0; channel < 2; ++channel)
+        require(message.read(audio.getWritePointer(channel), channelBytes) == channelBytes,
+                "Could not read the Kontakt test audio.");
+}
+
 class FeasibilityPanel final : public juce::Component
 {
 public:
-    FeasibilityPanel()
+    FeasibilityPanel() : client([this](PatchEvent event, juce::MemoryInputStream& message)
+    {
+        handleEvent(event, message);
+    })
     {
         path.setReadOnly(true);
         path.setTextToShowWhenEmpty("Select the installed Kontakt VST3 bundle", juce::Colours::grey);
@@ -360,15 +738,12 @@ public:
         recall.onClick = [this] { attempt([this] { openPatch(true); }); };
         test.onClick = [this] { attempt([this] { runTest(); }); };
         play.onClick = [this] { attempt([this] { playResult(); }); };
-        for (auto* control : { static_cast<juce::Component*>(&browse),
-                              static_cast<juce::Component*>(&load),
-                              static_cast<juce::Component*>(&recall),
-                              static_cast<juce::Component*>(&test),
-                              static_cast<juce::Component*>(&play),
-                              static_cast<juce::Component*>(&path),
-                              static_cast<juce::Component*>(&status) })
+        juce::Component* controls[] { &browse, &load, &recall, &test, &play, &path, &status };
+        for (auto* control : controls)
             addAndMakeVisible(control);
-        setSize(590, 215);
+        addChildComponent(progress);
+        progress.setPercentageDisplay(false);
+        setSize(590, 235);
         updateControls();
     }
 
@@ -393,10 +768,14 @@ public:
             button->setBounds(actions.removeFromLeft(width).withTrimmedRight(8));
         play.setBounds(actions);
         bounds.removeFromTop(16);
+        progress.setBounds(bounds.removeFromTop(8));
+        bounds.removeFromTop(8);
         status.setBounds(bounds);
     }
 
 private:
+    enum class Stage { idle, opening, editor, saving, ready, testing };
+
     template <typename Action>
     void attempt(Action action)
     {
@@ -413,12 +792,13 @@ private:
 
     void updateControls()
     {
-        const auto idle = window == nullptr;
+        const auto idle = stage == Stage::idle || stage == Stage::ready;
         browse.setEnabled(idle && chooser == nullptr);
         load.setEnabled(idle && bundle.exists());
         recall.setEnabled(idle && bundle.exists() && stateFile().existsAsFile());
-        test.setEnabled(idle && recalled && plugin != nullptr);
+        test.setEnabled(stage == Stage::ready);
         play.setEnabled(idle && hasRecording);
+        progress.setVisible(stage == Stage::opening || stage == Stage::saving || stage == Stage::testing);
     }
 
     juce::File stateFile() const
@@ -444,8 +824,8 @@ private:
             if (picked.exists())
             {
                 bundle = picked;
-                plugin.reset();
-                recalled = false;
+                client.stop();
+                stage = Stage::idle;
                 clearPlayback();
                 path.setText(bundle.getFullPathName());
                 status.setText("Load a middle-C patch, or recall the saved patch for this bundle.",
@@ -459,70 +839,67 @@ private:
     void openPatch(bool restorePatch)
     {
         clearPlayback();
-        recalled = false;
-        plugin.reset();
-        auto candidate = host.open(host.discover(bundle, true));
-        if (restorePatch)
-        {
-            juce::MemoryBlock state;
-            require(stateFile().loadFileAsData(state), "Could not read the saved Kontakt state.");
-            restore(*candidate, state);
-        }
-
-        editor.reset(candidate->createEditorIfNeeded());
-        require(editor != nullptr, "Kontakt could not create its editor.");
-        plugin = std::move(candidate);
-        const auto title = restorePatch ? "Verify the recalled patch, then close this window"
-                                        : "Load the patch, then close this window to save it";
-        window = std::make_unique<EditorWindow>(title, editor.get(), [this, restorePatch]
-        {
-            juce::Component::SafePointer<FeasibilityPanel> panel(this);
-            juce::MessageManager::callAsync([panel, restorePatch]
-            {
-                if (panel != nullptr)
-                    panel->finishEditor(restorePatch);
-            });
-        });
+        client.request(restorePatch ? PatchAction::recall : PatchAction::load, bundle, stateFile());
+        stage = Stage::opening;
+        status.setText(restorePatch ? "Recalling the Kontakt patch..." : "Opening Kontakt...",
+                       juce::dontSendNotification);
     }
 
-    void finishEditor(bool restoredPatch)
+    void handleEvent(PatchEvent event, juce::MemoryInputStream& message)
     {
-        window.reset();
-        editor.reset();
-        attempt([this, restoredPatch]
+        const auto description = message.readString();
+        attempt([this, event, &message, &description]
         {
-            if (restoredPatch)
+            switch (event)
             {
-                recalled = true;
-                status.setText("Recalled Kontakt in a fresh instance. Run the MIDI test when its samples are ready.",
-                               juce::dontSendNotification);
-                return;
+                case PatchEvent::editor:
+                    stage = Stage::editor;
+                    status.setText("Close the Kontakt editor when you're ready to continue.", juce::dontSendNotification);
+                    break;
+                case PatchEvent::saving:
+                    stage = Stage::saving;
+                    status.setText("Saving the Kontakt patch...", juce::dontSendNotification);
+                    break;
+                case PatchEvent::saved:
+                    stage = Stage::idle;
+                    status.setText("Patch saved. Recall it to verify the patch in a fresh instance.",
+                                   juce::dontSendNotification);
+                    break;
+                case PatchEvent::recalled:
+                    stage = Stage::ready;
+                    status.setText("Patch recalled. Run the MIDI test when you're ready.", juce::dontSendNotification);
+                    break;
+                case PatchEvent::waiting:
+                    status.setText("Waiting for Kontakt to produce audio. The MIDI test will retry automatically...",
+                                   juce::dontSendNotification);
+                    break;
+                case PatchEvent::passed:
+                    stage = Stage::ready;
+                    readProbeAudio(message, audio);
+                    hasRecording = true;
+                    status.setText(description, juce::dontSendNotification);
+                    break;
+                case PatchEvent::testFailed:
+                    stage = Stage::ready;
+                    status.setText(description, juce::dontSendNotification);
+                    break;
+                case PatchEvent::failed:
+                case PatchEvent::stopped:
+                    stage = Stage::idle;
+                    status.setText(description, juce::dontSendNotification);
+                    break;
+                case PatchEvent::connected:
+                    break;
             }
-            const auto state = stateOf(*plugin);
-            const auto destination = stateFile();
-            require(destination.getParentDirectory().createDirectory().wasOk()
-                    && destination.replaceWithData(state.getData(), state.getSize()),
-                    "Could not save the Kontakt state.");
-            plugin.reset();
-            status.setText("Saved the patch state. Recall it to verify the patch in a fresh instance.",
-                           juce::dontSendNotification);
         });
     }
 
     void runTest()
     {
         clearPlayback();
-        const auto description = host.discover(packagedPlugin("Session Test Gain"), false);
-        auto effect = host.open(description);
-        level(*effect).setValueNotifyingHost(0.25f);
-        audio.setSize(2, renderBlocks * blockSize);
-        const auto result = render(*plugin, *effect, false, &audio);
-        hasRecording = true;
-        status.setText("PASS  Kontakt responded to MIDI note 60 and the VST3 gain processed the signal.\n"
-                       "Input peak " + juce::String(result.dryPeak, 5)
-                       + "   Output peak " + juce::String(result.wetPeak, 5)
-                       + "   Offline block p95 " + juce::String(result.p95Ms, 3) + " ms",
-                       juce::dontSendNotification);
+        client.request(PatchAction::test);
+        stage = Stage::testing;
+        status.setText("Testing MIDI note 60...", juce::dontSendNotification);
     }
 
     void clearPlayback()
@@ -547,19 +924,15 @@ private:
         transport.start();
     }
 
-    Host host;
     juce::File bundle;
-    std::unique_ptr<juce::AudioPluginInstance> plugin;
-    std::unique_ptr<juce::AudioProcessorEditor> editor;
-    std::unique_ptr<EditorWindow> window;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::AudioBuffer<float> audio;
     std::unique_ptr<juce::MemoryAudioSource> playback;
     juce::AudioTransportSource transport;
     juce::AudioSourcePlayer player;
     juce::AudioDeviceManager devices;
-    bool recalled = false;
     bool hasRecording = false;
+    Stage stage = Stage::idle;
     juce::TextEditor path;
     juce::Label status;
     juce::TextButton browse { "Browse Kontakt" };
@@ -567,16 +940,99 @@ private:
     juce::TextButton recall { "Recall Patch" };
     juce::TextButton test { "Run MIDI Test" };
     juce::TextButton play { "Play Result" };
+    double unmeasuredProgress = -1.0;
+    juce::ProgressBar progress { unmeasuredProgress };
+    PatchClient client;
+};
+
+class WorkerRoundTrip final
+{
+public:
+    explicit WorkerRoundTrip(std::function<void(int)> finished)
+        : finish(std::move(finished)), client([this](PatchEvent event, juce::MemoryInputStream& message)
+          { receive(event, message); }) {}
+
+    void start()
+    {
+        client.request(PatchAction::loadFixture, packagedPlugin("Session Test Instrument"), state.getFile());
+    }
+
+private:
+    void receive(PatchEvent event, juce::MemoryInputStream& message)
+    {
+        const auto description = message.readString();
+        try
+        {
+            switch (event)
+            {
+                case PatchEvent::editor:
+                    client.request(PatchAction::closeEditor);
+                    break;
+                case PatchEvent::saving:
+                    sawSaving = true;
+                    break;
+                case PatchEvent::saved:
+                    require(sawSaving && state.getFile().getSize() > 0, "Worker did not report saving a valid state");
+                    client.request(PatchAction::recall, packagedPlugin("Session Test Instrument"), state.getFile());
+                    break;
+                case PatchEvent::recalled:
+                    client.request(PatchAction::test);
+                    break;
+                case PatchEvent::passed:
+                {
+                    juce::AudioBuffer<float> result;
+                    readProbeAudio(message, result);
+                    require(sawWaiting && result.getMagnitude(0, result.getNumSamples()) > tolerance,
+                            "Worker did not retry the fixture MIDI note after a silent attempt");
+                    std::cout << "Kontakt worker save, recall and delayed MIDI fixture round trip passed\n";
+                    finish(0);
+                    break;
+                }
+                case PatchEvent::failed:
+                case PatchEvent::testFailed:
+                case PatchEvent::stopped:
+                    throw std::runtime_error(description.toStdString());
+                case PatchEvent::connected:
+                    break;
+                case PatchEvent::waiting:
+                    sawWaiting = true;
+                    break;
+            }
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr << error.what() << '\n';
+            finish(1);
+        }
+    }
+
+    std::function<void(int)> finish;
+    juce::TemporaryFile state { ".kontakt-state" };
+    PatchClient client;
+    bool sawSaving = false;
+    bool sawWaiting = false;
 };
 
 class FeasibilityApp final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "Session DAW Feasibility"; }
-    const juce::String getApplicationVersion() override { return "0.1.0"; }
+    const juce::String getApplicationVersion() override { return SESSION_DAW_FEASIBILITY_VERSION; }
 
     void initialise(const juce::String& commandLine) override
     {
+        const auto arguments = getCommandLineParameterArray();
+        if (arguments.size() == 2 && arguments[0] == workerArgument)
+        {
+            worker = std::make_unique<KontaktWorker>();
+            if (!worker->connect(arguments[1]))
+            {
+                setApplicationReturnValue(1);
+                quit();
+            }
+            return;
+        }
+
         if (commandLine == "--self-test")
         {
             try
@@ -591,19 +1047,30 @@ public:
                 checkFixtureState(host, instrumentType, *instrument);
                 checkFixtureState(host, effectType, *effect);
                 render(*instrument, *effect, true);
+                roundTrip = std::make_unique<WorkerRoundTrip>([this](int result)
+                {
+                    setApplicationReturnValue(result);
+                    quit();
+                });
+                roundTrip->start();
             }
             catch (const std::exception& error)
             {
                 std::cerr << error.what() << '\n';
                 setApplicationReturnValue(1);
+                quit();
             }
-            quit();
             return;
         }
         window = std::make_unique<MainWindow>(getApplicationName());
     }
 
-    void shutdown() override { window.reset(); }
+    void shutdown() override
+    {
+        window.reset();
+        roundTrip.reset();
+        worker.reset();
+    }
 
 private:
     class MainWindow final : public juce::DocumentWindow
@@ -621,6 +1088,8 @@ private:
     };
 
     std::unique_ptr<MainWindow> window;
+    std::unique_ptr<WorkerRoundTrip> roundTrip;
+    std::unique_ptr<KontaktWorker> worker;
 };
 }
 

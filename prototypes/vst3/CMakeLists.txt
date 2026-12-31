@@ -52,12 +52,17 @@ if(WIN32)
     target_link_libraries(session_daw_vst3_probe PRIVATE psapi)
 endif()
 
+set(feasibility_version 0.1.1)
 juce_add_gui_app(session_daw_feasibility
     PRODUCT_NAME "Session DAW Feasibility"
     BUNDLE_ID org.sessiondaw.feasibility
+    VERSION ${feasibility_version}
 )
 configure_host(session_daw_feasibility)
-target_compile_definitions(session_daw_feasibility PRIVATE SESSION_DAW_FEASIBILITY_APP=1)
+target_compile_definitions(session_daw_feasibility PRIVATE
+    SESSION_DAW_FEASIBILITY_APP=1
+    SESSION_DAW_FEASIBILITY_VERSION="${feasibility_version}"
+)
 target_link_libraries(session_daw_feasibility PRIVATE juce::juce_audio_devices)
 
 set(instrument_bundle "$<GENEX_EVAL:$<TARGET_PROPERTY:session_daw_fixture_instrument_VST3,JUCE_PLUGIN_ARTEFACT_FILE>>")
@@ -92,7 +97,11 @@ if(APPLE OR WIN32)
     set(CPACK_PACKAGE_NAME "Session DAW Feasibility")
     set(CPACK_PACKAGE_VENDOR "Session DAW")
     set(CPACK_PACKAGE_INSTALL_DIRECTORY "Session DAW Feasibility")
-    set(CPACK_PACKAGE_FILE_NAME "Session-DAW-Feasibility-${PROJECT_VERSION}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
+    set(CPACK_PACKAGE_VERSION "${feasibility_version}")
+    set(CPACK_PACKAGE_VERSION_MAJOR 0)
+    set(CPACK_PACKAGE_VERSION_MINOR 1)
+    set(CPACK_PACKAGE_VERSION_PATCH 1)
+    set(CPACK_PACKAGE_FILE_NAME "Session-DAW-Feasibility-${feasibility_version}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
     include(CPack)
 endif()
 

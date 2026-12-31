@@ -13,6 +13,11 @@ public:
     {
         level = new juce::AudioParameterFloat({ "level", 1 }, "Level", 0.0f, 1.0f, 0.5f);
         addParameter(level);
+        if constexpr (isInstrument)
+        {
+            delayFirstNote = new juce::AudioParameterBool({ "delayFirstNote", 1 }, "Delay First Note", false);
+            addParameter(delayFirstNote);
+        }
     }
 
     const juce::String getName() const override { return JucePlugin_Name; }
@@ -35,6 +40,7 @@ public:
         sampleRate = newSampleRate;
         note = -1;
         phase = 0.0;
+        firstNotePending = delayFirstNote != nullptr && delayFirstNote->get();
     }
 
     void releaseResources() override {}
@@ -45,6 +51,13 @@ public:
         if constexpr (isInstrument)
         {
             audio.clear();
+            if (firstNotePending)
+            {
+                for (const auto message : midi)
+                    if (message.getMessage().isNoteOff())
+                        firstNotePending = false;
+                return;
+            }
             int offset = 0;
             for (const auto event : midi)
             {
@@ -72,17 +85,22 @@ public:
 
     void getStateInformation(juce::MemoryBlock& destination) override
     {
-        juce::MemoryOutputStream(destination, false).writeFloat(level->get());
+        juce::MemoryOutputStream stream(destination, false);
+        stream.writeFloat(level->get());
+        if constexpr (isInstrument)
+            stream.writeBool(delayFirstNote->get());
     }
 
     void setStateInformation(const void* data, int size) override
     {
-        if (size == sizeof(float))
+        if (size == sizeof(float) || (isInstrument && size == sizeof(float) + 1))
         {
             juce::MemoryInputStream stream(data, static_cast<size_t>(size), false);
             const auto value = stream.readFloat();
             if (std::isfinite(value) && value >= 0.0f && value <= 1.0f)
                 level->setValueNotifyingHost(value);
+            if constexpr (isInstrument)
+                delayFirstNote->setValueNotifyingHost(stream.readBool() ? 1.0f : 0.0f);
         }
     }
 
@@ -114,6 +132,8 @@ private:
     }
 
     juce::AudioParameterFloat* level = nullptr;
+    juce::AudioParameterBool* delayFirstNote = nullptr;
+    bool firstNotePending = false;
     double sampleRate = 48000;
     double phase = 0.0;
     int note = -1;

@@ -13,6 +13,8 @@ The milestones build from platform feasibility to an end-to-end film cue. Each e
 
 See the [Milestone 0 verification record](milestone-0-verification.md) for results and the manual test procedure.
 
+The licensed macOS Kontakt check is deferred because Kontakt could not be installed on the test Mac. It stays open and does not gate Milestone 1. The licensed Windows check passed, with a save and recall responsiveness issue recorded for follow-up.
+
 ## 1. Session foundation and Arrange
 
 Depends on Milestone 0.
