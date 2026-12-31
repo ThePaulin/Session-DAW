@@ -5,6 +5,7 @@
 
 #if SESSION_DAW_TESTS
 int runMilestoneTests(const juce::File& artifacts, bool liveAudio);
+int runMilestone2Tests(const juce::File& fixture, const juce::File& artifacts, bool benchmark);
 #endif
 
 namespace {
@@ -16,12 +17,23 @@ public:
 
     void initialise(const juce::String&) override
     {
-#if SESSION_DAW_TESTS
         const auto args = getCommandLineParameterArray();
+        if (args.size() == 3 && args[0] == "--scan-vst3") {
+            setApplicationReturnValue(daw::InstrumentHost::scanWorker(juce::File(args[1]), juce::File(args[2])));
+            quit();
+            return;
+        }
+#if SESSION_DAW_TESTS
+        const auto artifactsIndex = args.indexOf("--artifacts");
+        const auto artifacts = artifactsIndex >= 0 && artifactsIndex + 1 < args.size()
+            ? juce::File::getCurrentWorkingDirectory().getChildFile(args[artifactsIndex + 1]) : juce::File{};
+        if (const auto test = args.indexOf("--verify-milestone-2"); test >= 0 && test + 1 < args.size()) {
+            const auto fixture = juce::File::getCurrentWorkingDirectory().getChildFile(args[test + 1]);
+            setApplicationReturnValue(runMilestone2Tests(fixture, artifacts, args.contains("--benchmark")));
+            quit();
+            return;
+        }
         if (args.contains("--verify-milestone-1")) {
-            const auto index = args.indexOf("--artifacts");
-            const auto artifacts = index >= 0 && index + 1 < args.size()
-                ? juce::File::getCurrentWorkingDirectory().getChildFile(args[index + 1]) : juce::File{};
             setApplicationReturnValue(runMilestoneTests(artifacts, args.contains("--verify-live-audio")));
             quit();
             return;

@@ -40,6 +40,32 @@ const Region* Session::region(Id id) const { return findId(regions, id); }
 const Event* Session::event(Id id) const { return findId(events, id); }
 const Resource* Session::resource(Id id) const { return findId(resources, id); }
 
+std::string_view articulationName(Articulation articulation)
+{
+    return articulationNames[static_cast<std::size_t>(articulation)];
+}
+
+const Patch* patchFor(const Track& track, Articulation articulation)
+{
+    const auto found = std::ranges::find(track.patches, articulation, &Patch::articulation);
+    return found == track.patches.end() ? nullptr : &*found;
+}
+
+bool articulationApplies(const Track& track, Articulation articulation)
+{
+    if (track.kind == TrackKind::staffOnly)
+        return false;
+    if (articulation >= Articulation::pizzicato && articulation <= Articulation::ricochet)
+        return track.section == "Strings";
+    if (articulation >= Articulation::sulPonticello && articulation <= Articulation::flautando)
+        return track.section == "Strings";
+    if (articulation >= Articulation::flutterTongue && articulation <= Articulation::breath)
+        return track.section == "Woodwinds" || track.section == "Brass";
+    if (articulation >= Articulation::roll)
+        return track.section == "Percussion" || track.kind == TrackKind::unpitched;
+    return true;
+}
+
 Id Session::selectedTrack() const
 {
     if (selection.kind == SelectionKind::track)
@@ -78,11 +104,30 @@ std::string Session::validate() const
             || item.transposition < -48 || item.transposition > 48
             || item.low < 0 || item.high > 127 || item.low > item.high)
             return "A roster track has invalid metadata.";
+        std::set<Articulation> slots;
+        for (const auto& patch : item.patches)
+            if (patch.articulation < Articulation::sustain || patch.articulation >= Articulation::count
+                || !slots.insert(patch.articulation).second || !hasText(patch.name)
+                || !hasText(patch.descriptor) || !hasText(patch.path) || patch.channel < 1 || patch.channel > 16
+                || patch.expression < 0 || patch.expression > 127 || patch.modulation < 0 || patch.modulation > 127)
+                return "An articulation patch has an invalid instrument or routing setting.";
     }
     for (const auto& item : regions) {
         if (!unique(item.id) || !track(item.track) || !hasText(item.name) || item.start < 0
             || item.start >= endOfTimeline || item.length <= 0 || item.length > endOfTimeline - item.start)
             return "A region must have a valid track, position, name and positive length.";
+        for (const auto& note : item.notes)
+            if (!unique(note.id) || note.start < 0 || note.start >= endOfTimeline
+                || note.length <= 0 || note.length > endOfTimeline - note.start
+                || note.pitch < 0 || note.pitch > 127 || note.velocity < 1 || note.velocity > 127
+                || note.articulation < Articulation::sustain || note.articulation >= Articulation::count)
+                return "A MIDI note has invalid timing, pitch, velocity or articulation.";
+        std::set<std::pair<Tick, int>> controllerPositions;
+        for (const auto& point : item.controllers)
+            if (!unique(point.id) || point.tick < 0 || point.tick >= endOfTimeline
+                || point.number < 0 || point.number > 127 || point.value < 0 || point.value > 127
+                || !controllerPositions.emplace(point.tick, point.number).second)
+                return "A MIDI controller point has an invalid or duplicate value or position.";
     }
     if (!std::ranges::is_sorted(events, eventOrder))
         return "Conductor events must be sorted by position.";
@@ -131,6 +176,11 @@ std::string Session::validate() const
     }
     if (!contains(selection) || playhead < 0 || playhead > endOfTimeline)
         return "The saved selection or playhead is out of range.";
+    const auto* selected = selection.kind == SelectionKind::region ? region(selection.id) : nullptr;
+    std::set<Id> selectedIds;
+    for (auto id : noteSelection)
+        if (!selected || !findId(selected->notes, id) || !selectedIds.insert(id).second)
+            return "The saved note selection is out of range.";
     return {};
 }
 
@@ -197,11 +247,18 @@ std::string History::edit(const std::string& label, const std::function<void(Ses
     proposed.sortEvents();
     if (!proposed.contains(proposed.selection))
         proposed.selection = {};
+    if (proposed.selection != current.selection || proposed.selection.kind != SelectionKind::region)
+        proposed.noteSelection.clear();
+    else {
+        const auto& notes = proposed.region(proposed.selection.id)->notes;
+        std::erase_if(proposed.noteSelection, [&](Id id) { return !findId(notes, id); });
+    }
     auto error = proposed.validate();
     if (!error.empty())
         return error;
     if (proposed.sameContent(current)) {
         current.selection = proposed.selection;
+        current.noteSelection = std::move(proposed.noteSelection);
         return {};
     }
     if (past.size() == 128)
@@ -214,8 +271,21 @@ std::string History::edit(const std::string& label, const std::function<void(Ses
 
 void History::select(Selection item)
 {
-    if (current.contains(item))
+    if (current.contains(item) && item != current.selection) {
         current.selection = item;
+        current.noteSelection.clear();
+    }
+}
+
+void History::selectNotes(std::vector<Id> notes)
+{
+    if (current.selection.kind != SelectionKind::region)
+        return;
+    const auto& region = *current.region(current.selection.id);
+    std::ranges::sort(notes);
+    notes.erase(std::unique(notes.begin(), notes.end()), notes.end());
+    std::erase_if(notes, [&](Id id) { return !findId(region.notes, id); });
+    current.noteSelection = std::move(notes);
 }
 
 void History::replace(Session replacement)

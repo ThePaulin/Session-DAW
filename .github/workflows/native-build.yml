@@ -3,7 +3,7 @@ name: Native build
 on:
   pull_request:
   push:
-    branches: [main, codex/milestone-1-verify]
+    branches: [main, codex/milestone-1-verify, codex/milestone-2-verify]
 
 permissions:
   contents: read
@@ -30,3 +30,9 @@ jobs:
           persist-credentials: false
       - name: Configure, build, and test
         run: cmake --workflow --preset ${{ matrix.preset }}
+      - name: Build Release for session benchmarks
+        if: github.ref == 'refs/heads/codex/milestone-2-verify'
+        run: cmake --build build/${{ matrix.preset }} --config Release --parallel 4
+      - name: Measure session benchmarks
+        if: github.ref == 'refs/heads/codex/milestone-2-verify'
+        run: ctest --test-dir build/${{ matrix.preset }} -C Release -R session_daw.milestone_2 -V --no-tests=error

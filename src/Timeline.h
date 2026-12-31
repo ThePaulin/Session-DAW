@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Session.h"
+#include "NoteEditor.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace daw {
@@ -26,12 +27,18 @@ public:
     void zoom(double multiplier);
     void revealTrack(Id track);
     juce::Rectangle<int> laneBounds(Lane lane) const;
+    int editorLeft() const;
+    int xFor(Tick tick) const { return toX(tick); }
+    Tick tickFor(int x) const { return toTick(x, false); }
+    void drawEditorGrid(juce::Graphics&, juce::Rectangle<int>) const;
 
     std::function<void(Selection)> select;
     std::function<void(Tick)> seek;
     std::function<void(Id, Tick)> createRegion;
     std::function<void(Region)> editRegion;
     std::function<void(Lane, Tick)> createEvent;
+    std::function<void(Id)> openRegion;
+    NoteEditor notes;
 
     void paint(juce::Graphics& g) override;
     void resized() override;

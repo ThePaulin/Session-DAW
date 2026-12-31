@@ -37,6 +37,8 @@ Depends on Milestone 1.
 
 **Exit gate** — Configure Sustain and at least two disabled articulation slots with different patches on a track. Reopen the project and the saved template, observe only Sustain active, and assign one articulation to one note and another to a multiple-note selection. Exercise selection, playback and seek across the different articulations, including overlapping notes and an unavailable patch. Verify note and CC edits survive reopen and MIDI and notation agree.
 
+See the [Milestone 2 verification record](milestone-2-verification.md) for the desktop walkthrough, acceptance coverage, and release performance targets.
+
 ## 3. Video and sync-point calculator
 
 Depends on the Milestone 1 transport and conductor model.

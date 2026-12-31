@@ -1,0 +1,56 @@
+#pragma once
+
+#include "Session.h"
+#include <juce_audio_processors/juce_audio_processors.h>
+
+#include <atomic>
+#include <map>
+
+namespace daw {
+
+struct Route {
+    Id track{};
+    Articulation articulation{};
+    auto operator<=>(const Route&) const = default;
+};
+
+struct AudioSetup {
+    double rate{48000};
+    int block{256};
+    bool operator==(const AudioSetup&) const = default;
+};
+
+struct PluginVoice {
+    PluginVoice(std::unique_ptr<juce::AudioPluginInstance>, AudioSetup);
+    ~PluginVoice();
+    std::unique_ptr<juce::AudioPluginInstance> plugin;
+    juce::AudioBuffer<float> audio;
+    int outputs{};
+};
+
+using Voices = std::map<Route, std::shared_ptr<PluginVoice>>;
+
+class Playback {
+public:
+    Playback();
+    ~Playback();
+    void prepare(const Session&, const TimeMap&, const Voices&, AudioSetup);
+    void setTransport(double seconds, bool playing);
+    void render(float* const* output, int channels, int frames, double rate) noexcept;
+    void collect();
+
+private:
+    struct Plan;
+    std::atomic<Plan*> pending{}, retired{};
+    Plan* active{};
+    std::unique_ptr<Plan> reference;
+    std::atomic<std::uint64_t> change{};
+    std::atomic<double> requestedSeconds{};
+    std::atomic<bool> requestedPlaying{};
+    std::uint64_t appliedChange{};
+    double seconds{}, renderRate{};
+    std::int64_t cursor{};
+    bool playing{};
+};
+
+} // namespace daw

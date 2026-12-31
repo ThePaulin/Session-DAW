@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(SessionDAW VERSION 0.2.0 LANGUAGES C CXX)
+project(SessionDAW VERSION 0.3.0 LANGUAGES C CXX)
 
 include(FetchContent)
 FetchContent_Declare(juce
@@ -19,16 +19,18 @@ juce_add_gui_app(session_daw
     COMPANY_NAME "Session DAW"
     BUNDLE_ID org.sessiondaw.desktop
 )
-target_sources(session_daw PRIVATE src/main.cpp src/Project.cpp src/Workspace.cpp src/Timeline.cpp)
+target_sources(session_daw PRIVATE src/main.cpp src/Project.cpp src/Workspace.cpp src/Timeline.cpp
+    src/NoteEditor.cpp src/Playback.cpp src/Instruments.cpp src/SlotEditor.cpp)
 target_compile_definitions(session_daw PRIVATE
     SESSION_DAW_VERSION="${PROJECT_VERSION}"
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
+    JUCE_PLUGINHOST_VST3=1
     JUCE_WASAPI=1
     JUCE_DIRECTSOUND=0
     JUCE_ASIO=0
 )
-target_link_libraries(session_daw PRIVATE session_model juce::juce_gui_basics juce::juce_audio_devices)
+target_link_libraries(session_daw PRIVATE session_model juce::juce_audio_devices juce::juce_audio_processors)
 
 if(MSVC)
     target_compile_options(session_model PRIVATE /utf-8)
@@ -37,13 +39,16 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    target_sources(session_daw PRIVATE src/MilestoneTests.cpp)
+    target_sources(session_daw PRIVATE src/MilestoneTests.cpp src/Milestone2Tests.cpp)
     target_compile_definitions(session_daw PRIVATE SESSION_DAW_TESTS=1)
+    if(WIN32)
+        target_link_libraries(session_daw PRIVATE psapi)
+    endif()
     add_test(NAME session_daw.milestone_1 COMMAND session_daw --verify-milestone-1)
     set_tests_properties(session_daw.milestone_1 PROPERTIES TIMEOUT 45)
 endif()
 
 option(SESSION_DAW_BUILD_VST3_PROTOTYPE "Build the Milestone 0 VST3 host and fixtures" OFF)
-if(SESSION_DAW_BUILD_VST3_PROTOTYPE)
+if(BUILD_TESTING OR SESSION_DAW_BUILD_VST3_PROTOTYPE)
     add_subdirectory(prototypes/vst3)
 endif()

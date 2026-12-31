@@ -4,9 +4,9 @@ Session DAW is a desktop digital audio workstation for film composers and orches
 
 ## Current build
 
-Milestone 1 opens a blank factory orchestra in Arrange. Edit the roster and MIDI regions, set tempo, time signature, key signature and markers, and save the cue as a `.sessiondaw` project. The conductor and transport carry across Arrange, Edit, Score and Space. Save reusable orchestra setups through **Templates**.
+Session DAW opens a blank factory orchestra in Arrange. Edit the roster, MIDI regions and conductor events, and save the cue as a `.sessiondaw` project. Open a region in Edit to work in the linked staff and piano roll. Use **Articulation** to assign a technique to selected notes and **Slots** to configure its VST3 instrument. **Templates** saves reusable orchestra setups, including patch state.
 
-See the [Milestone 1 verification record](docs/milestone-1-verification.md) for the exit gate and a walkthrough.
+See the [Milestone 2 verification record](docs/milestone-2-verification.md) for the editing and plug-in walkthrough.
 
 ## Planned workflow
 
@@ -33,7 +33,7 @@ Use CMake 3.25 or newer and run the workflow for your platform from the reposito
 | macOS | Xcode with its macOS SDK selected | `cmake --workflow --preset macos` |
 | Windows x64 | Visual Studio 2022 or Build Tools with the Desktop development with C++ workload and a Windows SDK | `cmake --workflow --preset windows` |
 
-Each workflow configures a project under `build/`, builds the Debug app, and runs the Milestone 1 acceptance test with CTest. GitHub Actions uses the same presets.
+Each workflow configures a project under `build/`, builds the Debug app and its VST3 test fixture, and runs the Milestone 1 and 2 acceptance tests with CTest. GitHub Actions uses the same presets.
 
 | Platform | Launch after building |
 | --- | --- |
