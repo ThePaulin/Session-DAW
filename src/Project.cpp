@@ -50,7 +50,7 @@ public:
         return static_cast<juce::int64>(value);
     }
 
-    int small(const Identifier& key) const
+    int integer32(const Identifier& key) const
     {
         const auto value = integer(key);
         if (value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max())
@@ -178,13 +178,13 @@ Session decode(const var& json, const File& file, DocumentKind kind)
     session.nextId = root.integer("nextId");
     session.playhead = root.integer("playhead");
     const auto selection = root.child("selection");
-    session.selection = {static_cast<SelectionKind>(selection.small("kind")), selection.integer("id")};
+    session.selection = {static_cast<SelectionKind>(selection.integer32("kind")), selection.integer("id")};
     for (const auto& value : root.array("tracks")) {
         const Fields fields(value);
         session.tracks.push_back({fields.integer("id"), fields.text("name"), fields.text("shortName"),
-                                  fields.text("section"), static_cast<TrackKind>(fields.small("kind")),
-                                  fields.text("clef"), fields.small("transposition"),
-                                  fields.small("low"), fields.small("high")});
+                                  fields.text("section"), static_cast<TrackKind>(fields.integer32("kind")),
+                                  fields.text("clef"), fields.integer32("transposition"),
+                                  fields.integer32("low"), fields.integer32("high")});
     }
     for (const auto& value : root.array("regions")) {
         const Fields fields(value);
@@ -193,9 +193,9 @@ Session decode(const var& json, const File& file, DocumentKind kind)
     }
     for (const auto& value : root.array("events")) {
         const Fields fields(value);
-        session.events.push_back({fields.integer("id"), static_cast<Lane>(fields.small("lane")),
-                                  fields.integer("tick"), fields.decimal("bpm"), fields.small("numerator"),
-                                  fields.small("denominator"), fields.text("text")});
+        session.events.push_back({fields.integer("id"), static_cast<Lane>(fields.integer32("lane")),
+                                  fields.integer("tick"), fields.decimal("bpm"), fields.integer32("numerator"),
+                                  fields.integer32("denominator"), fields.text("text")});
     }
     for (const auto& value : root.array("resources")) {
         const Fields fields(value);
@@ -203,7 +203,7 @@ Session decode(const var& json, const File& file, DocumentKind kind)
         if (path.isNotEmpty() && !isAbsoluteResourcePath(path))
             path = file.getParentDirectory().getChildFile(path).getFullPathName();
         session.resources.push_back({fields.integer("id"), fields.integer("track"),
-                                     static_cast<ResourceKind>(fields.small("kind")), fields.text("name"),
+                                     static_cast<ResourceKind>(fields.integer32("kind")), fields.text("name"),
                                      fields.text("identity"), path.toStdString(), fields.text("opaqueState")});
     }
     session.sortEvents();
