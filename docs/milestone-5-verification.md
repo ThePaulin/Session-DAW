@@ -48,11 +48,11 @@ The 1 January 2027 copyist review inspected the v1 conductor score, complete pac
 | C09, C10, C11 | Final barlines and the calculated cue-out timecode appear in score and parts. The fixture timpani part lists its four written tuning pitches. Tacet parts retain their timed measure map and identify the cue as tacet. |
 | C13 and detail notes | Printed timecodes distinguish the start of a system from a hit. Unchanged tempos show as reminders, and the meter signature reappears at its change. Consecutive same-beat eighths share beams, simultaneous harp rests occupy separate lanes, and multirests include their inclusive measure ranges. Dynamics and hairpins are separated from the articulation lane. |
 
-The player labels, dynamics, notation instructions and timpani pitches describe the repository's synthetic test cue. It retains the original sounding pitches, MIDI durations, conductor timing and picture anchors. Production-specific player counts, tuning, voicing, slurs and click treatment depend on the actual session score. The proof review used generated PDFs at their native scale, so physical stand and printer checks are separate production checks.
+The player labels, dynamics, notation instructions and timpani pitches describe the repository's synthetic test cue. A source comparison found all 151 sounding pitches, onsets, durations, velocities, articulations and ornaments unchanged. The bar-7 flute note is the single voice-number change. The MIDI, picture and conductor timing agree with v1. The clarinet legato is the original articulation on the tied event and the hairpin ends at the last sounding release. Production-specific player counts, tuning, voicing, slurs and click treatment depend on the actual session score. The proof review used generated PDFs at their native scale, so physical stand and printer checks are separate production checks.
 
 ## Results
 
-The local macOS Proof v2 build passed all six CTest checks and produced three native print jobs. The revised regression checks the original transposition and shared selection, staff and ruler alignment through zoom and playback, an explicit page-turn regression, the through-bar-11 ending, the one-page standalone clarinet layout, common 9 × 12 inch part stock, and pixel identity between that part and its packet page.
+The local macOS and hosted Windows Proof v2 builds passed all six CTest checks on `69db1cf`. Each platform produced all three native print jobs. The acceptance suite checks the original transposition and shared selection, staff and ruler alignment through zoom and playback, the explicit page turn, the through-bar-11 ending, and the one-page clarinet layout. Renders of all 22 individual exports matched their packet pages on both platforms. The macOS PDF raster measured a 7.50 mm part staff and a 5.56 mm conductor staff. [Windows CI job](https://github.com/ThePaulin/Session-DAW/actions/runs/53152134518/job/164593492919)
 
 | Output | Engraved PDF stock | Pages |
 | --- | --- | --- |
@@ -60,7 +60,9 @@ The local macOS Proof v2 build passed all six CTest checks and produced three na
 | Clarinet 1 in B♭ | 9 × 12 in (648 × 864 pt) | 1 |
 | All parts | 9 × 12 in (648 × 864 pt) | 22 |
 
-The Proof v2 artifact folder contains the cue, plate, workspace captures, three export PDFs, native print job PDFs, individual part PDFs and the part manifest. The earlier six-check native CI and eight-check feasibility CI runs passed on macOS and Windows at the v1 baseline, `f167436`. [V1 native CI](https://github.com/ThePaulin/Session-DAW/actions/runs/53080409429) · [V1 feasibility CI](https://github.com/ThePaulin/Session-DAW/actions/runs/53080409473)
+The Proof v2 artifact folder contains the cue, plate, workspace captures, three export PDFs, native print job PDFs, individual part PDFs and the part manifest. macOS native printing retained the authored stock. The Windows CI printer used its default Letter stock, and the Windows exports retained the authored Tabloid and 9 × 12 inch sizes. [Windows Proof v2 artifacts](https://github.com/ThePaulin/Session-DAW/actions/runs/53152134518/artifacts/18407700571)
+
+The earlier six-check native CI and eight-check feasibility CI runs passed on macOS and Windows at the v1 baseline, `f167436`. [V1 native CI](https://github.com/ThePaulin/Session-DAW/actions/runs/53080409429) · [V1 feasibility CI](https://github.com/ThePaulin/Session-DAW/actions/runs/53080409473)
 
 ## Follow-up design work
 
