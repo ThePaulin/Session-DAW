@@ -10,7 +10,7 @@ FetchContent_Declare(juce
 )
 FetchContent_MakeAvailable(juce)
 
-add_library(session_model STATIC src/Session.cpp src/PictureTime.cpp src/Sync.cpp)
+add_library(session_model STATIC src/Session.cpp src/PictureTime.cpp src/Sync.cpp src/MidiRouting.cpp)
 target_include_directories(session_model PUBLIC src)
 target_compile_features(session_model PUBLIC cxx_std_20)
 
@@ -21,7 +21,8 @@ juce_add_gui_app(session_daw
 )
 target_sources(session_daw PRIVATE src/main.cpp src/Project.cpp src/Workspace.cpp src/Timeline.cpp
     src/NoteEditor.cpp src/Playback.cpp src/Instruments.cpp src/SlotEditor.cpp
-    src/PictureMedia.cpp src/SyncEditor.cpp src/WorkspacePicture.cpp src/WorkspaceViews.cpp)
+    src/PictureMedia.cpp src/SyncEditor.cpp src/WorkspacePicture.cpp src/WorkspaceViews.cpp
+    src/MidiInput.cpp src/WorkspaceMidi.cpp)
 target_compile_definitions(session_daw PRIVATE
     SESSION_DAW_VERSION="${PROJECT_VERSION}"
     JUCE_WEB_BROWSER=0
@@ -50,7 +51,8 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    target_sources(session_daw PRIVATE src/MilestoneTests.cpp src/Milestone2Tests.cpp src/Milestone3Tests.cpp)
+    target_sources(session_daw PRIVATE src/MilestoneTests.cpp src/Milestone2Tests.cpp
+        src/Milestone3Tests.cpp src/Milestone4Tests.cpp)
     target_compile_definitions(session_daw PRIVATE SESSION_DAW_TESTS=1 JUCE_MODAL_LOOPS_PERMITTED=1)
     if(WIN32)
         target_link_libraries(session_daw PRIVATE psapi)

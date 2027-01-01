@@ -102,12 +102,38 @@ std::string Session::validate() const
         return "The session ID counter is out of range.";
     std::set<Id> ids;
     auto unique = [&](Id id) { return id > 0 && id < nextId && ids.insert(id).second; };
+    if (allocation < AllocationMode::direct || allocation > AllocationMode::full
+        || chordWindowMs < 1 || chordWindowMs > 150)
+        return "MIDI chord capture must be between 1 and 150 ms.";
+    auto validMember = [](const MidiMember& member) {
+        return hasText(member.device.identifier) && hasText(member.device.name)
+            && member.channel >= 0 && member.channel <= 16
+            && member.filter >= MidiFilter::all && member.filter <= MidiFilter::controllers;
+    };
+    std::set<std::string> groupNames;
+    for (const auto& group : midiGroups) {
+        if (!unique(group.id) || !hasText(group.name) || !groupNames.insert(group.name).second)
+            return "Each MIDI group needs a unique name and ID.";
+        std::set<std::string> members;
+        for (const auto& member : group.members)
+            if (!validMember(member) || !members.insert(member.device.identifier).second)
+                return "A MIDI input group has an invalid or duplicate device.";
+    }
     for (const auto& item : tracks) {
         if (!unique(item.id) || !hasText(item.name) || !hasText(item.section) || !hasText(item.clef)
             || item.kind < TrackKind::pitched || item.kind > TrackKind::staffOnly
             || item.transposition < -48 || item.transposition > 48
             || item.low < 0 || item.high > 127 || item.low > item.high)
             return "A roster track has invalid metadata.";
+        const auto& input = item.input;
+        if ((!input.individual.device.identifier.empty() && !validMember(input.individual))
+            || (input.group && (!input.individual.device.identifier.empty()
+                || std::ranges::find(midiGroups, input.group, &MidiGroup::id) == midiGroups.end()))
+            || input.articulation < Articulation::sustain || input.articulation >= Articulation::count
+            || input.percussionKey < -1 || input.percussionKey > 127
+            || input.percussionPitch < -1 || input.percussionPitch > 127
+            || (input.percussionKey < 0) != (input.percussionPitch < 0))
+            return "A track has an invalid MIDI input assignment.";
         std::set<Articulation> slots;
         for (const auto& patch : item.patches)
             if (patch.articulation < Articulation::sustain || patch.articulation >= Articulation::count
@@ -195,7 +221,8 @@ std::string Session::validate() const
 bool Session::sameContent(const Session& other) const
 {
     return tracks == other.tracks && regions == other.regions && events == other.events
-        && resources == other.resources && picture == other.picture;
+        && resources == other.resources && picture == other.picture && midiGroups == other.midiGroups
+        && allocation == other.allocation && chordWindowMs == other.chordWindowMs;
 }
 
 Session factoryOrchestra()
@@ -238,6 +265,11 @@ Session orchestraTemplate(const Session& source)
 {
     Session result;
     result.tracks = source.tracks;
+    for (auto& track : result.tracks)
+        track.input.armed = false;
+    result.midiGroups = source.midiGroups;
+    result.allocation = source.allocation;
+    result.chordWindowMs = source.chordWindowMs;
     result.nextId = source.nextId;
     for (const auto& resource : source.resources)
         if (resource.kind != ResourceKind::media)

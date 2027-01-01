@@ -130,6 +130,18 @@ void DeviceClock::audioDeviceIOCallbackWithContext(const float* const*, int, flo
         for (int channel = 0; channel < channels; ++channel)
             if (output[channel] != nullptr)
                 std::fill_n(output[channel], frames, 0.0f);
+#if SESSION_DAW_TESTS
+    if (captureTestOnset) {
+        for (int channel = 0; channel < channels; ++channel)
+            if (auto* data = output[channel]) {
+                if (std::any_of(data, data + frames, [](float sample) { return std::abs(sample) > 0.0001f; })) {
+                    double empty = 0;
+                    testOnset.compare_exchange_strong(empty, midiNow());
+                }
+                std::fill_n(data, frames, 0.0f);
+            }
+    }
+#endif
     if (rate > 0) {
         samples += frames;
         elapsedNanos.store(baseNanos + std::llround(samples * 1.0e9 / rate), std::memory_order_relaxed);
@@ -176,6 +188,11 @@ public:
     {
         const auto id = button.getToggleState() ? TextButton::textColourOnId : TextButton::textColourOffId;
         g.setColour(button.isEnabled() ? button.findColour(id) : ui::disabled);
+        if (button.getComponentID() == "record") {
+            const auto centre = button.getLocalBounds().toFloat().getCentre();
+            g.fillEllipse(centre.x - 4.5f, centre.y - 4.5f, 9.0f, 9.0f);
+            return;
+        }
         g.setFont(getTextButtonFont(button, button.getHeight()));
         g.drawFittedText(button.getButtonText(), button.getLocalBounds().reduced(3, 0), Justification::centred, 1);
     }
@@ -185,8 +202,10 @@ public:
         const auto rect = button.getLocalBounds().toFloat().reduced(0.5f);
         const auto tab = button.getComponentID() == "view-tab";
         const auto chosen = button.getToggleState();
+        const bool recording = button.getComponentID() == "record" && chosen;
         const auto radius = tab ? rect.getHeight() / 2.0f : ui::controlRadius;
-        auto colour = chosen ? (tab ? ui::accent : base.interpolatedWith(ui::accent, 0.16f)) : base;
+        auto colour = recording ? ui::record.withAlpha(0.24f)
+            : chosen ? (tab ? ui::accent : base.interpolatedWith(ui::accent, 0.16f)) : base;
         if (hover || down)
             colour = colour.brighter(down ? 0.24f : 0.13f);
         if (!button.isEnabled())
@@ -194,7 +213,8 @@ public:
         g.setColour(colour);
         g.fillRoundedRectangle(rect, radius);
         if (!tab || button.hasKeyboardFocus(false)) {
-            g.setColour(button.hasKeyboardFocus(false) ? ui::focus : hover ? ui::strongLine : ui::line);
+            g.setColour(button.hasKeyboardFocus(false) ? ui::focus : recording ? ui::record
+                                                                   : hover ? ui::strongLine : ui::line);
             g.drawRoundedRectangle(rect, radius, 1.0f);
         }
     }
@@ -362,7 +382,10 @@ public:
 };
 
 Workspace::Workspace(File appData, bool useAudio)
-    : theme(std::make_unique<Theme>()), templates(std::move(appData)), audioEnabled(useAudio)
+    : theme(std::make_unique<Theme>()), templates(std::move(appData)),
+      midiRouter([this](const auto& event) { deliverMidi(event); },
+                 [this](const auto& result) { reportAllocation(result); }),
+      audioEnabled(useAudio)
 {
     setLookAndFeel(theme.get());
     setWantsKeyboardFocus(true);
@@ -370,7 +393,7 @@ Workspace::Workspace(File appData, bool useAudio)
                          &playButton, &startButton, &stopButton, &loopButton, &previousButton, &nextButton, &locateButton,
                          &undoButton, &redoButton, &addTrackButton, &addRegionButton, &addEventButton,
                          &itemsButton, &noteButton, &articulationButton, &slotButton, &zoomOutButton, &zoomInButton,
-                         &syncButton, &inspectorButton})
+                         &syncButton, &inspectorButton, &midiButton, &recordButton})
         addAndMakeVisible(*button);
     for (std::size_t index = 0; index < tabs.size(); ++index) {
         addAndMakeVisible(tabs[index]);
@@ -408,6 +431,14 @@ Workspace::Workspace(File appData, bool useAudio)
     playButton.setColour(TextButton::textColourOnId, ui::play);
     startButton.setTooltip("Return to start (Home)");
     stopButton.setTooltip("Stop playback and return to the start of the cue");
+    recordButton.setComponentID("record");
+    recordButton.setTitle("Record MIDI");
+    recordButton.setColour(TextButton::textColourOffId, ui::record);
+    recordButton.setColour(TextButton::textColourOnId, ui::record);
+    recordButton.setTooltip("Start or finish MIDI recording (Shift+R)");
+    recordButton.onClick = [this] { toggleRecord(); };
+    midiButton.onClick = [this] { showMidi(); };
+    midiButton.setTooltip("Select track inputs, manage device groups and inspect chord assignments");
     loopButton.setTooltip("Enable or disable the loop range set in the Video inspector");
     inspectorButton.setTooltip("Show or hide the inspector and picture preview");
     locateButton.setTooltip("Locate to a bar and beat");
@@ -434,6 +465,8 @@ Workspace::Workspace(File appData, bool useAudio)
 
     timeline.globalLayoutChanged = [this] { resized(); repaint(); };
     timeline.select = [this](Selection item) { chooseSelection(item); };
+    timeline.arm = [this](Id track) { toggleArm(track); };
+    timeline.notes.inputLabel = [this](const Track& track) { return midiInputLabel(track); };
     timeline.seek = [this](Tick tick) { seek(tick); };
     timeline.scrubPicture = [this](Tick tick) { scrubPicture(tick); };
     timeline.seekEvent = [this](const Event& event) { seekEvent(event); };
@@ -490,6 +523,7 @@ Workspace::Workspace(File appData, bool useAudio)
     setSize(1280, 800);
     replace(factoryOrchestra());
     if (audioEnabled) {
+        startMidiPorts();
         clock.engine = &playback;
         clockError = devices.initialiseWithDefaultDevices(0, 2);
         devices.addAudioCallback(&clock);
@@ -501,11 +535,12 @@ Workspace::Workspace(File appData, bool useAudio)
 Workspace::~Workspace()
 {
     stopTimer();
+    midiPorts.reset();
     if (syncWindow) {
         syncWindow->getContentComponent()->setLookAndFeel(nullptr);
         syncWindow->exitModalState(0);
     }
-    if (audioEnabled)
+    if (clock.engine)
         devices.removeAudioCallback(&clock);
     closePatchEditor(false);
     slots.reset();
@@ -563,6 +598,7 @@ void Workspace::resized()
     place(startButton, transportRow, 30);
     place(playButton, transportRow, 66);
     place(stopButton, transportRow, 41);
+    place(recordButton, transportRow, 31);
     place(loopButton, transportRow, 41, 8);
     place(locateButton, transportRow, 68, 8);
     inspectorButton.setBounds(transportRow.removeFromRight(72));
@@ -585,6 +621,8 @@ void Workspace::resized()
     }
     if (view == Timeline::View::edit || view == Timeline::View::arrange)
         place(slotButton, toolbar, 54, 12);
+    if (view == Timeline::View::edit || view == Timeline::View::arrange)
+        place(midiButton, toolbar, 86);
     place(addEventButton, toolbar, 76);
     place(itemsButton, toolbar, 72);
     place(previousButton, toolbar, 70);
@@ -639,6 +677,9 @@ void Workspace::report(const Result& result, const String& message)
 void Workspace::timerCallback()
 {
     const auto reading = clock.read();
+    if (reading.wallSeconds >= nextMidiScan)
+        scanMidi();
+    serviceMidi();
     const auto seconds = transport.update(reading);
     const auto tick = timing.tickAt(seconds);
     const bool wrapped = transport.isPlaying() && tick < displayedTick;
@@ -650,8 +691,10 @@ void Workspace::timerCallback()
     }
     if (wrapped || reading.wallSeconds >= nextLookahead)
         primePlayback(tick, transport.isPlaying(), wrapped);
-    if (instruments.service())
+    if (instruments.service()) {
         playback.prepare(session(), timing, instruments.voices(), audioSetup);
+        replayMonitor();
+    }
     if (startDeadline != 0.0
         && (reading.wallSeconds >= startDeadline || !primePlayback(tick, true)))
         startPlayback(clock.read());
@@ -661,6 +704,7 @@ void Workspace::timerCallback()
     if (view == Timeline::View::edit)
         timeline.notes.repaint();
     if (tick == endOfTimeline && transport.isPlaying()) {
+        finishRecord();
         transport.pause(reading);
         setPlaybackPosition(seconds, false);
         playButton.setButtonText("Play");
@@ -735,6 +779,7 @@ void Workspace::seek(Tick tick, bool follow)
 
 void Workspace::seekSeconds(double seconds, bool follow)
 {
+    finishRecord();
     seconds = std::clamp(seconds, 0.0, timing.secondsAt(endOfTimeline));
     const auto now = clock.read();
     transport.seek(seconds, now);
@@ -750,6 +795,7 @@ void Workspace::seekEvent(const Event& event, bool follow)
 
 void Workspace::playPause()
 {
+    finishRecord();
     const auto reading = clock.read();
     auto seconds = transport.update(reading);
     auto tick = timing.tickAt(seconds);
@@ -797,6 +843,7 @@ void Workspace::changeView(Timeline::View selected)
     for (auto* button : {&noteButton, &articulationButton})
         button->setVisible(view == Timeline::View::edit);
     slotButton.setVisible(view == Timeline::View::edit || view == Timeline::View::arrange);
+    midiButton.setVisible(view == Timeline::View::edit || view == Timeline::View::arrange);
     refresh();
     resized();
 }
@@ -859,9 +906,11 @@ void Workspace::synchroniseAudio()
 {
     audioSetup = clock.setup();
     instruments.synchronise(session(), audioSetup);
+    updateMonitorPlan();
     if (patchEditor && !instruments.voices().contains(patchEditor->route))
         closePatchEditor(false);
     playback.prepare(session(), timing, instruments.voices(), audioSetup);
+    replayMonitor();
     nextLookahead = 0;
     if (slots)
         slots->refresh();
@@ -884,6 +933,9 @@ bool Workspace::primePlayback(Tick tick, bool active, bool rearm)
 
 bool Workspace::edit(const std::string& label, const std::function<void(Session&)>& change)
 {
+    if (midiPorts)
+        midiPorts->drain();
+    midiRouter.flush(midiNow(), true);
     const auto seconds = transport.update(clock.read());
     const auto at = timing.tickAt(seconds);
     const auto oldEvents = session().events;
@@ -916,6 +968,8 @@ bool Workspace::edit(const std::string& label, const std::function<void(Session&
 
 void Workspace::undo(bool redo)
 {
+    finishRecord();
+    midiRouter.flush(midiNow(), true);
     const auto seconds = transport.update(clock.read());
     const auto at = timing.tickAt(seconds);
     const auto oldMusicalTime = timing.secondsAt(at);
@@ -944,6 +998,15 @@ Session Workspace::snapshot()
 
 void Workspace::replace(Session incoming, File file, String name)
 {
+    take.reset();
+    recordButton.setToggleState(false, dontSendNotification);
+    timeline.setRecording(false);
+    midiRouter.reset(midiNow());
+    playback.resetMonitor();
+    liveNotes.clear();
+    liveControllers.clear();
+    monitoredVoices.clear();
+    allocation = {};
     ++cueGeneration;
     ++importRequest;
     if (syncWindow)
@@ -970,6 +1033,7 @@ void Workspace::replace(Session incoming, File file, String name)
 
 bool Workspace::saveProject(const File& file)
 {
+    finishRecord();
     closePatchEditor(true);
     const auto result = writeDocument(file, snapshot(), DocumentKind::project);
     report(result, "Saved " + file.getFileName());
@@ -1462,6 +1526,7 @@ void Workspace::locate()
 
 void Workspace::protectEdits(Action proceed)
 {
+    finishRecord();
     closePatchEditor(true);
     if (saved.sameContent(session())) {
         proceed();
@@ -1744,6 +1809,8 @@ bool Workspace::keyPressed(const KeyPress& key)
         stepPicture(code == KeyPress::leftKey ? -1 : 1);
     else if (code == KeyPress::spaceKey)
         playPause();
+    else if (letter == 'r' && key.getModifiers().getRawFlags() == ModifierKeys::shiftModifier)
+        toggleRecord();
     else if (code == KeyPress::homeKey)
         seek(0, true);
     else if (code == KeyPress::deleteKey || code == KeyPress::backspaceKey)

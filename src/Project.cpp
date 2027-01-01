@@ -21,7 +21,8 @@ using juce::Identifier;
 using juce::Result;
 using juce::String;
 using juce::var;
-constexpr int fileVersion = 3;
+constexpr int fileVersion = 4;
+constexpr int preferencesVersion = 3;
 
 var object(std::initializer_list<std::pair<Identifier, var>> fields)
 {
@@ -138,9 +139,27 @@ Result readJson(const File& file, var& value)
     return juce::JSON::parse(stream.readEntireStreamAsString(), value);
 }
 
+var encodeMember(const MidiMember& member)
+{
+    return object({{"identifier", asText(member.device.identifier)}, {"name", asText(member.device.name)},
+                   {"channel", member.channel}, {"filter", static_cast<int>(member.filter)}});
+}
+
+MidiMember decodeMember(const Fields& member)
+{
+    return {{member.text("identifier"), member.text("name")}, member.integer32("channel"),
+            static_cast<MidiFilter>(member.integer32("filter"))};
+}
+
 var encode(const Session& session, DocumentKind kind)
 {
-    Array<var> tracks, regions, events, resources, noteSelection;
+    Array<var> tracks, regions, events, resources, noteSelection, groups;
+    for (const auto& group : session.midiGroups) {
+        Array<var> members;
+        for (const auto& member : group.members)
+            members.add(encodeMember(member));
+        groups.add(object({{"id", number(group.id)}, {"name", asText(group.name)}, {"members", var(members)}}));
+    }
     for (const auto& track : session.tracks) {
         Array<var> patches;
         for (const auto& patch : track.patches)
@@ -148,11 +167,16 @@ var encode(const Session& session, DocumentKind kind)
                 {"descriptor", asText(patch.descriptor)}, {"name", asText(patch.name)},
                 {"path", asText(patch.path)}, {"state", asText(patch.state.text())}, {"libraryPath", asText(patch.libraryPath)},
                 {"channel", patch.channel}, {"expression", patch.expression}, {"modulation", patch.modulation}}));
+        const auto& input = track.input;
         tracks.add(object({{"id", number(track.id)}, {"name", asText(track.name)},
                            {"shortName", asText(track.shortName)}, {"section", asText(track.section)},
                            {"kind", static_cast<int>(track.kind)}, {"clef", asText(track.clef)},
                            {"transposition", track.transposition}, {"low", track.low}, {"high", track.high},
-                           {"patches", var(patches)}}));
+                           {"patches", var(patches)},
+                           {"input", object({{"group", number(input.group)}, {"device", encodeMember(input.individual)},
+                               {"armed", static_cast<int>(input.armed)}, {"monitor", static_cast<int>(input.monitor)},
+                               {"articulation", static_cast<int>(input.articulation)},
+                               {"percussionKey", input.percussionKey}, {"percussionPitch", input.percussionPitch}})}}));
     }
     for (const auto& region : session.regions) {
         Array<var> notes, controllers;
@@ -191,6 +215,8 @@ var encode(const Session& session, DocumentKind kind)
     return object({{"format", "Session DAW"}, {"kind", kindName(kind)}, {"version", fileVersion},
                    {"nextId", number(session.nextId)}, {"tracks", var(tracks)}, {"regions", var(regions)},
                    {"events", var(events)}, {"resources", var(resources)}, {"playhead", number(session.playhead)},
+                   {"midiGroups", var(groups)}, {"allocation", static_cast<int>(session.allocation)},
+                   {"chordWindowMs", session.chordWindowMs},
                    {"picture", picture}, {"playheadSeconds", session.playheadSeconds ? var(*session.playheadSeconds) : var{}},
                    {"selection", object({{"kind", static_cast<int>(session.selection.kind)},
                                          {"id", number(session.selection.id)}, {"notes", var(noteSelection)}})}});
@@ -213,6 +239,17 @@ Session decode(const var& json, const File& file, DocumentKind kind)
         throw std::runtime_error("This file uses an unsupported Session DAW version.");
 
     Session session;
+    if (version >= 4) {
+        session.allocation = static_cast<AllocationMode>(root.integer32("allocation"));
+        session.chordWindowMs = root.integer32("chordWindowMs");
+        for (const auto& value : root.array("midiGroups")) {
+            const Fields fields(value);
+            MidiGroup group{fields.integer("id"), fields.text("name")};
+            for (const auto& item : fields.array("members"))
+                group.members.push_back(decodeMember(Fields(item)));
+            session.midiGroups.push_back(std::move(group));
+        }
+    }
     session.nextId = root.integer("nextId");
     session.playhead = root.integer("playhead");
     if (version >= 3 && root.has("playheadSeconds"))
@@ -247,6 +284,15 @@ Session decode(const var& json, const File& file, DocumentKind kind)
                                   fields.text("section"), static_cast<TrackKind>(fields.integer32("kind")),
                                   fields.text("clef"), fields.integer32("transposition"),
                                   fields.integer32("low"), fields.integer32("high")});
+        if (version >= 4) {
+            const auto fieldsInput = fields.child("input");
+            const int armed = fieldsInput.integer32("armed"), monitor = fieldsInput.integer32("monitor");
+            if ((armed != 0 && armed != 1) || (monitor != 0 && monitor != 1))
+                throw std::runtime_error("Invalid MIDI arm or monitor switch.");
+            session.tracks.back().input = {decodeMember(fieldsInput.child("device")), fieldsInput.integer("group"),
+                armed == 1, monitor == 1, static_cast<Articulation>(fieldsInput.integer32("articulation")),
+                fieldsInput.integer32("percussionKey"), fieldsInput.integer32("percussionPitch")};
+        }
         if (version >= 2)
             for (const auto& item : fields.array("patches")) {
                 const Fields patch(item);
@@ -396,7 +442,7 @@ TemplateChoice TemplateLibrary::defaultChoice() const
         try {
             const Fields fields(preferences);
             const auto filename = fields.string("defaultTemplate");
-            if (fields.integer("version") == fileVersion && filename.isNotEmpty())
+            if (fields.integer("version") >= 1 && fields.integer("version") <= preferencesVersion && filename.isNotEmpty())
                 for (const auto& option : choices())
                     if (!option.isFactory() && option.file.getFileName() == filename)
                         return option;
@@ -419,7 +465,7 @@ Result TemplateLibrary::setDefault(const TemplateChoice& choice) const
     if (auto result = root.createDirectory(); result.failed())
         return result;
     return atomicWrite(root.getChildFile("preferences.json"), juce::JSON::toString(object({
-        {"version", fileVersion}, {"defaultTemplate", choice.isFactory() ? String{} : choice.file.getFileName()}
+        {"version", preferencesVersion}, {"defaultTemplate", choice.isFactory() ? String{} : choice.file.getFileName()}
     })));
 }
 

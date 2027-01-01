@@ -25,6 +25,8 @@ public:
     std::function<bool(const std::string&, const std::function<void(Session&)>&)> edit;
     std::function<void(std::vector<Id>)> select;
     std::function<bool(Route)> unavailable;
+    std::function<juce::String(const Track&)> inputLabel;
+    bool recording{};
 
 private:
 #if SESSION_DAW_TESTS

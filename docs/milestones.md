@@ -15,7 +15,7 @@ Read the [functional design specification](session_daw_design_spec.md) for inter
 
 Use the milestone scope for delivery and the product specification and architecture for compatibility and engine constraints. Treat the cue, patches, and meter values in the images as examples. Use the live session for workspace content. Document any differences between implemented behavior and the references in the verification record. When a difference changes product behavior, update the relevant spec and exit gate alongside the code.
 
-For each UI milestone, capture the affected views at the minimum and normal window sizes. Check pinned global tracks, transport and selection across view changes, family colors, and the states used by the milestone. Record the capture location, cue and reproduction steps, comparison results, and remaining work in `docs/milestone-N-verification.md`. The `--verify-milestone-1 --artifacts <directory>` desktop check captures all four view shells. Milestones 2 and 3 also accept `--artifacts` with their fixture arguments for editing and picture-specific captures.
+For each UI milestone, capture the affected views at the minimum and normal window sizes. Check pinned global tracks, transport and selection across view changes, family colors, and the states used by the milestone. Record the capture location, cue and reproduction steps, comparison results, and remaining work in `docs/milestone-N-verification.md`. The `--verify-milestone-1 --artifacts <directory>` desktop check captures all four view shells. Milestones 2, 3, and 4 also accept `--artifacts` with their fixture arguments for editing and picture-specific captures.
 
 ### Design baseline after Milestone 3
 
@@ -80,6 +80,8 @@ Depends on Milestone 2. Can proceed alongside Milestone 3.
 - Follow the Arrange reference for track record-arm indicators and the transport record state. Keep input routing and recorded MIDI visible in the Edit view.
 
 **Exit gate** — Record from separate devices and then a keyboard-plus-expression group. With a selection of instruments of different ranges, test single pitches, chords smaller and larger than the instrument count, and an out-of-range chord. Verify that Per voice caps assignments by played voices, Full supplies all playable tracks including from a single pitch, and release events reach the original tracks after routing changes and device disconnects. Measure live monitoring latency.
+
+See the [Milestone 4 verification record](milestone-4-verification.md) for the MIDI walkthrough, design review, and platform results.
 
 ## 5. Score and print
 

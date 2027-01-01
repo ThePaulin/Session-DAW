@@ -3,7 +3,7 @@ name: Native build
 on:
   pull_request:
   push:
-    branches: [main, codex/milestone-1-verify, codex/milestone-2-verify, codex/milestone-3-verify]
+    branches: [main, codex/milestone-1-verify, codex/milestone-2-verify, codex/milestone-3-verify, codex/milestone-4-verify]
 
 permissions:
   contents: read
@@ -47,3 +47,13 @@ jobs:
       - name: Verify Release picture and sync
         if: github.ref == 'refs/heads/codex/milestone-3-verify'
         run: ctest --test-dir build/${{ matrix.preset }} -C Release -R session_daw.milestone_3 -V --no-tests=error
+      - name: Capture MIDI acceptance views and measure callback latency
+        if: github.ref == 'refs/heads/codex/milestone-4-verify'
+        env:
+          SESSION_DAW_MIDI_ARTIFACTS: ${{ github.workspace }}/build/midi-review
+        run: ctest --test-dir build/${{ matrix.preset }} -C Debug -R session_daw.milestone_4 -V --no-tests=error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.ref == 'refs/heads/codex/milestone-4-verify'
+        with:
+          name: midi-review-${{ matrix.preset }}
+          path: build/midi-review

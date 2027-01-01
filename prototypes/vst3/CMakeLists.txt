@@ -38,6 +38,8 @@ if(BUILD_TESTING)
     add_test(NAME session_daw.milestone_2 COMMAND session_daw --verify-milestone-2 "${instrument_bundle}"
         "$<$<CONFIG:Release>:--benchmark>")
     set_tests_properties(session_daw.milestone_2 PROPERTIES TIMEOUT 60)
+    add_test(NAME session_daw.milestone_4 COMMAND session_daw --verify-milestone-4 "${instrument_bundle}")
+    set_tests_properties(session_daw.milestone_4 PROPERTIES TIMEOUT 60)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME session_daw.milestone_3_picture COMMAND "${Python3_EXECUTABLE}"

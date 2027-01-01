@@ -29,6 +29,7 @@ public:
     bool service();
     SlotInfo info(Route) const;
     const Voices& voices() const { return loaded; }
+    void setMonitoring(std::set<Route> routes) { monitoring = std::move(routes); }
     void updateSavedState(Route, const std::string&);
 
     juce::FileSearchPath locations();
@@ -48,6 +49,7 @@ private:
     juce::VST3PluginFormat format;
     std::map<Route, Slot> slots;
     Voices loaded;
+    std::set<Route> monitoring;
     std::deque<Route> queue;
     AudioSetup setup;
     bool changed{};

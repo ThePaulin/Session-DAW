@@ -32,6 +32,7 @@ public:
     void setPictureThumbnails(const std::vector<PictureThumbnail>&);
     void zoom(double multiplier);
     void revealTrack(Id track);
+    void setRecording(bool active) { recording = active; notes.recording = active; repaint(); notes.repaint(); }
     juce::Rectangle<int> laneBounds(Lane lane) const;
     juce::Rectangle<int> videoLaneBounds() const;
     int globalHeight() const;
@@ -43,6 +44,7 @@ public:
     void drawEditorGrid(juce::Graphics&, juce::Rectangle<int>) const;
 
     std::function<void(Selection)> select;
+    std::function<void(Id)> arm;
     std::function<void(Tick)> seek;
     std::function<void(Tick)> scrubPicture;
     std::function<void()> importPicture;
@@ -99,7 +101,7 @@ private:
     StageLayout stage;
     juce::Viewport scoreViewport;
     std::optional<Drag> drag;
-    bool scrubbing{}, pictureScrub{};
+    bool scrubbing{}, pictureScrub{}, recording{};
 };
 
 } // namespace daw
