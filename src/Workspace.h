@@ -4,6 +4,7 @@
 #include "MidiInput.h"
 #include "PictureMedia.h"
 #include "SlotEditor.h"
+#include "ScorePrint.h"
 #include "Timeline.h"
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -51,6 +52,7 @@ public:
     void verifyMilestone3(const juce::File& clips, const juce::File& instrument, const juce::File& artifacts,
                           bool requireSeekBudget);
     void verifyMilestone4(const juce::File& fixture, const juce::File& artifacts, bool nativeMidi);
+    void verifyMilestone5(const juce::File& artifacts, bool nativePrint);
 #endif
 
 private:
@@ -76,7 +78,20 @@ private:
     void chooseSelection(Selection);
     void chooseNotes(std::vector<Id>);
     void assignArticulation(Articulation);
-    void showArticulations();
+    void showArticulations(juce::Component* anchor = nullptr);
+    void buildScoreInspector(Inspector&);
+    void scoreAction(int, juce::Component&);
+    void scoreEditSelected(const std::string&, const std::function<void(Note&)>&);
+    void selectScoreItem(const ScoreHit&, bool additive);
+    void enterScoreNote(Id, Tick, int pitch, Tick length, int voice);
+    void enterScoreRest(Id, Tick, Tick length, int voice);
+    void removeScoreItem();
+    void chooseScorePart(Id, bool selectTrack);
+    void editScoreText(ScoreTextKind, std::optional<ScoreText> = {}, juce::String initial = {});
+    void showScorePrint(juce::Component&);
+    void showScorePreview(ScoreOutput, Id part);
+    void printScore(const ScoreDocument&, juce::Component&);
+    std::shared_ptr<const ScoreDocument> scoreDocument(ScoreOutput, Id) const;
     void showSlots(Id track);
     void chooseInstrument(Route, juce::Component&);
     void scanInstrument(Route, const juce::File&);
@@ -166,6 +181,9 @@ private:
     AudioSetup audioSetup;
     juce::AudioDeviceManager devices;
     Transport transport;
+    std::unique_ptr<ScorePreview> scorePreview;
+    std::optional<ScoreHit> selectedScoreItem;
+    bool editScoreLayout{};
     std::unique_ptr<MidiPorts> midiPorts;
     MidiRouter midiRouter;
     std::optional<MidiTake> take;
@@ -206,7 +224,8 @@ private:
         addTrackButton{"+ Instrument"}, addRegionButton{"+ Region"}, addEventButton{"+ Event"},
         itemsButton{"Navigate"}, noteButton{"Notes"}, articulationButton{"Articulation"},
         slotButton{"Slots"}, zoomOutButton{"-"}, zoomInButton{"+"},
-        midiButton{"MIDI Inputs"}, recordButton{juce::String::fromUTF8("●")};
+        midiButton{"MIDI Inputs"}, recordButton{juce::String::fromUTF8("●")},
+        scorePartButton{"Full Score"}, scorePrintButton{"Print..."};
     juce::TextButton syncButton{"Sync Points"}, inspectorButton{"Inspector"},
         frameBack{"<"}, frameForward{">"}, sourceCode{"--:--:--:--"};
     juce::Slider pictureScrubber{juce::Slider::LinearHorizontal, juce::Slider::NoTextBox};

@@ -5,25 +5,6 @@
 
 namespace daw {
 
-class Timeline;
-
-class ScoreLayout final : public juce::Component {
-public:
-    ScoreLayout(const Session&, const Timeline&);
-    void refresh(int width, int minimumHeight);
-    void setCueTitle(juce::String);
-    juce::Range<int> measureColumns() const;
-    void paint(juce::Graphics&) override;
-
-private:
-    int rosterWidth() const;
-    juce::Rectangle<int> paperBounds() const;
-
-    const Session& session;
-    const Timeline& timeline;
-    juce::String title;
-};
-
 class StageLayout final : public juce::Component {
 public:
     explicit StageLayout(const Session&);

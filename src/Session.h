@@ -121,7 +121,53 @@ struct Note {
     Tick start{}, length{quarter};
     int pitch{60}, velocity{90};
     Articulation articulation{};
+    int voice{1};
+    enum class Ornament { none, fermata, trill, turn } ornament{};
     bool operator==(const Note&) const = default;
+};
+
+enum class ScoreTextKind { text, rehearsal, dynamic, technique, crescendo, diminuendo };
+enum class ScorePaper { letter, a4, tabloid, a3 };
+
+struct WrittenRest {
+    Id id{}, track{};
+    Tick tick{}, length{quarter};
+    int voice{1};
+    bool operator==(const WrittenRest&) const = default;
+};
+
+struct ScoreText {
+    Id id{}, track{}; // Zero is a cue-wide marking.
+    Tick tick{}, length{};
+    ScoreTextKind kind{};
+    std::string text;
+    bool operator==(const ScoreText&) const = default;
+};
+
+struct ScoreFormat {
+    ScorePaper paper{ScorePaper::letter};
+    int staffSpacing{42}, barsPerSystem{4}, measureNumbers{1};
+    bool landscape{}, groupRests{true}, showFilm{true}, concertPitch{true};
+    std::vector<Tick> pageTurns;
+    bool operator==(const ScoreFormat&) const = default;
+};
+
+struct PartFormat {
+    Id track{};
+    ScoreFormat format;
+    bool operator==(const PartFormat&) const = default;
+};
+
+struct ScoreSettings {
+    std::string cueId;
+    ScoreFormat conductor{ScorePaper::tabloid, 42, 4, 1, false, false, true, true};
+    std::vector<PartFormat> parts;
+    std::vector<WrittenRest> rests;
+    std::vector<ScoreText> text;
+    const ScoreFormat& format(Id part) const;
+    ScoreFormat& editFormat(Id part);
+    void removeTrack(Id track);
+    bool operator==(const ScoreSettings&) const = default;
 };
 
 struct Controller {
@@ -178,6 +224,7 @@ struct Session {
     std::vector<MidiGroup> midiGroups;
     AllocationMode allocation{};
     int chordWindowMs{20};
+    ScoreSettings score;
 
     Id allocateId() { return nextId++; }
     const Track* track(Id id) const;

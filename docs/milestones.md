@@ -93,6 +93,8 @@ Depends on the shared notation data from Milestone 2. Uses picture information f
 
 **Exit gate** — Edit a transposing instrument in Score and verify the session event, MIDI view, and written part reflect the edit. Verify film annotations, rest grouping, and articulations in preview. Print all three output modes and review the conductor score and parts for legibility and consistency with a copyist or orchestrator.
 
+See the [Milestone 5 verification record](milestone-5-verification.md) for the score and printing walkthrough, design comparison, and open acceptance checks.
+
 ## 6. Space and mix
 
 Depends on the channel and plug-in host established in Milestone 2.

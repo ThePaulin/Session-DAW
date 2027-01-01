@@ -9,6 +9,7 @@ int runMilestone2Tests(const juce::File& fixture, const juce::File& artifacts, b
 int runMilestone3Tests(const juce::File& clips, const juce::File& instrument, const juce::File& artifacts,
                        bool requireSeekBudget);
 int runMilestone4Tests(const juce::File& fixture, const juce::File& artifacts, bool nativeMidi);
+int runMilestone5Tests(const juce::File& artifacts, bool nativePrint);
 #endif
 
 namespace {
@@ -51,6 +52,11 @@ public:
         const auto artifactsIndex = args.indexOf("--artifacts");
         const auto artifacts = artifactsIndex >= 0 && artifactsIndex + 1 < args.size()
             ? juce::File::getCurrentWorkingDirectory().getChildFile(args[artifactsIndex + 1]) : juce::File{};
+        if (args.contains("--verify-milestone-5")) {
+            setApplicationReturnValue(runMilestone5Tests(artifacts, args.contains("--native-print")));
+            quit();
+            return;
+        }
         if (const auto test = args.indexOf("--verify-milestone-4"); test >= 0 && test + 1 < args.size()) {
             const auto fixture = juce::File::getCurrentWorkingDirectory().getChildFile(args[test + 1]);
             const auto capture = juce::SystemStats::getEnvironmentVariable("SESSION_DAW_MIDI_ARTIFACTS", {});
