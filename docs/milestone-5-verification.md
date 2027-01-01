@@ -38,6 +38,8 @@ The palette combines glyphs and labeled controls. The inspector shows the select
 
 The local macOS arm64 Xcode Debug build and the hosted macOS arm64 and Windows Server 2022 x64 builds passed all six CTest checks on `f167436`. Milestone 1 checks Score and ruler alignment through zoom, horizontal following during playback, and switching between all four views. The Score regression exercised the clarinet pitch edit, articulation undo and redo, score note entry, written rest entry and removal, reopen, part ordering, source timecode, consolidated rests, and the forced page turn. [Native CI run](https://github.com/ThePaulin/Session-DAW/actions/runs/53080409429)
 
+The same commit passed all eight tests in the VST3 feasibility build on both hosted platforms. CI also generated the feasibility DMG and MSI. [Feasibility CI run](https://github.com/ThePaulin/Session-DAW/actions/runs/53080409473)
+
 Reviewed the native print PDFs alongside the preview renders. The conductor page contains all 22 tracks with family brackets and grand-staff braces. The clarinet output shows the written key and edited pitch, accent, dynamic, hairpin, rehearsal marks, the bar-8 meter change, and a three-bar multimeasure rest. The forced turn begins on rehearsal B with the frame-locked hit label and source timecode. The complete set starts with Piccolo and ends with Double Basses.
 
 | Output | macOS native print | Windows native print | Preview PDF stock on both systems |
