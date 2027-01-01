@@ -20,7 +20,7 @@ Direct sends playable input to matching armed tracks without a capture window. P
 | Chords and ranges | The fixture checks single pitches, fewer and more notes than instruments, maximum matching, out-of-range inputs, octave doubling, and explicit percussion mapping. |
 | Held notes and disconnects | The fixture renders the VST3 instrument while stopped and while recording. It checks the original track and slot release after input and articulation changes, independent same-pitch sources, sustain release after pedal disconnect, and keyboard disconnect while held. |
 | Edits and recall | The fixture checks a single undo and redo for the multi-track take, project reopen, template routing and loop-boundary note and CC behavior. |
-| Monitoring latency | The portable test measures the app's MIDI inbox through its instrument render on a scheduled callback at 48 kHz and 256 samples. The native test opens two virtual MIDI sources, exercises disconnect, and measures through the audio device callback. |
+| Monitoring latency | The portable test measures the app's MIDI inbox through its instrument render on a scheduled callback at 48 kHz and 256 samples. The native test opens two MIDI sources, exercises disconnect, and measures through the audio device callback. |
 
 Run the native checks with `cmake --workflow --preset macos` or `cmake --workflow --preset windows`. The picture regression also needs the FFmpeg fixture generator described in the [Milestone 3 record](milestone-3-verification.md).
 
@@ -53,7 +53,7 @@ When prompted, remove the expression endpoint first and the keyboard endpoint se
 
 Reviewed **Orchestral Input Cue** in Arrange and Edit at **960 × 650** and **1280 × 800**. The fixture records the two separate devices, then a keyboard and expression group feeding Flutes, Tuba, and Violin I. It records a two-pitch chord with Full allocation and varies CC11 during the held notes. It reopens the project, selects the grouped Flutes take and its MIDI note in Edit, and repeats the view and record-state checks at both sizes.
 
-The captures are in `build/milestone-4-artifacts`. Each size includes Arrange armed, Arrange recording, Edit armed with the selected take, and Edit while the transport is recording. The device-group capture shows the two member filters. The reference images show a film cue with a larger roster and picture. This fixture uses three live roster entries, a cue marker, the default conductor values, and an empty Video lane. [Arrange reference](arranger.png) [Edit reference](editor.png)
+The macOS captures are in `build/milestone-4-artifacts`, and the hosted Windows captures are in `build/milestone-4-windows-final-review`. Each size includes Arrange armed, Arrange recording, Edit armed with the selected take, and Edit while the transport is recording. The device-group capture shows the two member filters. The reference images show a film cue with a larger roster and picture. This fixture uses three live roster entries, a cue marker, the default conductor values, and an empty Video lane. [Arrange reference](arranger.png) [Edit reference](editor.png)
 
 - Arrange uses a red outlined **R** for an armed track and a filled red **R** during a take. The track family colors and MIDI previews remain visible beside those indicators. The compact plug-in label truncates to fit the track header.
 - The shared transport uses one red button for recording and displays **Pause** while the take is rolling. The stop control remains available. The check switches between Edit, Arrange, Score, and Space and compares the selected region, note selection, and musical position. Marker, Tempo, Time Signature, Key, and Video remain pinned in every view.
@@ -72,4 +72,14 @@ The local macOS Debug and Release suites each passed all five acceptance checks.
 
 The external-loopback path also passed on macOS with two independently published CoreMIDI loopbacks. It recorded the inputs separately and as a group, then removed each endpoint while recording. The Core Audio callback p95 was 7.02 ms in Direct, 28.61 ms in Per voice, and 29.85 ms in Full at 48 kHz and 512 samples.
 
-Windows CI and native device verification are pending. The authorized branch push is waiting on GitHub write access. The CI matrix runs the portable fixture. The native Windows fixture requires two MIDI loopbacks and WASAPI output.
+A native macOS rerun with Bluetooth output at 48 kHz and 512 samples measured p95 of 7.03 ms in Direct, 29.39 ms in Per voice, and 28.88 ms in Full. One Direct callback sample took 371.68 ms.
+
+Hosted macOS arm64 and Windows Server 2022 x64 each passed all five Debug checks on commit `6a8a824`. Both runners also generated the Arrange and Edit captures and ran 24 events in each mode through the portable fixture at 48 kHz and 256 samples. The figures below measure from the MIDI inbox to the instrument render on a scheduled callback. [GitHub Actions run](https://github.com/ThePaulin/Session-DAW/actions/runs/53069019336)
+
+| Mode | Windows p95 | macOS p95 |
+| --- | ---: | ---: |
+| Direct | 5.09 ms | 24.18 ms |
+| Per voice, 20 ms window | 27.77 ms | 45.14 ms |
+| Full, 20 ms window | 28.10 ms | 50.07 ms |
+
+The native Windows MIDI and WASAPI device test was skipped with approval. A Windows test host was unavailable, and the hosted runner lacks the required endpoints. The native fixture remains available for a device test. [Hosted runner audio limitation](https://github.com/actions/runner-images/issues/6983)
