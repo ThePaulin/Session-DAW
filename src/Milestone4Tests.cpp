@@ -462,24 +462,27 @@ void Workspace::verifyMilestone4(const File& fixture, const File& artifacts, boo
         clock.engine = &playback;
         clock.captureTestOnset = true;
         clock.reset(48000.0);
-        std::jthread audio([&](std::stop_token stop) {
+        std::atomic<bool> stop{};
+        std::thread audio([&] {
             auto deadline = std::chrono::steady_clock::now();
             const auto period = std::chrono::duration_cast<decltype(deadline)::duration>(
                 std::chrono::duration<double>(256.0 / 48000.0));
-            while (!stop.stop_requested()) {
+            while (!stop.load()) {
                 clock.audioDeviceIOCallbackWithContext(nullptr, 0, output, 2, 256, {});
                 deadline += period;
                 std::this_thread::sleep_until(deadline);
             }
         });
+        const ScopeGuard stopAudio{[&] {
+            stop.store(true);
+            audio.join();
+            clock.audioDeviceStopped();
+            clock.engine = nullptr;
+        }};
         measure([&](bool pressed) {
             midiPorts->enqueue({keys.identifier, 1, pressed ? MidiEventType::noteOn : MidiEventType::noteOff,
                                 72, pressed ? 100 : 0, midiNow()});
         }, "MIDI inbox to scheduled audio callback (48 kHz, 256 samples)");
-        audio.request_stop();
-        audio.join();
-        clock.audioDeviceStopped();
-        clock.engine = nullptr;
     } else {
         const auto suffix = Uuid{}.toString().substring(0, 8);
         auto keyboard = openNativeSource("KEYBOARD", "Session DAW keys " + suffix);
