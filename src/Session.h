@@ -127,7 +127,7 @@ struct Note {
 };
 
 enum class ScoreTextKind { text, rehearsal, dynamic, technique, crescendo, diminuendo };
-enum class ScorePaper { letter, a4, tabloid, a3 };
+enum class ScorePaper { letter, a4, tabloid, a3, orchestraPart };
 
 struct WrittenRest {
     Id id{}, track{};
@@ -149,6 +149,7 @@ struct ScoreFormat {
     int staffSpacing{42}, barsPerSystem{4}, measureNumbers{1};
     bool landscape{}, groupRests{true}, showFilm{true}, concertPitch{true};
     std::vector<Tick> pageTurns;
+    std::vector<Tick> systemBreaks;
     bool operator==(const ScoreFormat&) const = default;
 };
 
@@ -159,7 +160,8 @@ struct PartFormat {
 };
 
 struct ScoreSettings {
-    std::string cueId;
+    std::string cueId, credit, edition;
+    bool finalBarline{true};
     ScoreFormat conductor{ScorePaper::tabloid, 42, 4, 1, false, false, true, true};
     std::vector<PartFormat> parts;
     std::vector<WrittenRest> rests;

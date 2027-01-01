@@ -163,13 +163,16 @@ std::string Session::validate() const
                 return "A MIDI controller point has an invalid or duplicate value or position.";
     }
     auto formatValid = [](const ScoreFormat& format) {
-        return format.paper >= ScorePaper::letter && format.paper <= ScorePaper::a3
+        const auto breaksValid = [](const std::vector<Tick>& ticks) {
+            return std::ranges::is_sorted(ticks)
+                && std::adjacent_find(ticks.begin(), ticks.end()) == ticks.end()
+                && std::ranges::all_of(ticks, [](Tick tick) { return tick > 0 && tick < endOfTimeline; });
+        };
+        return format.paper >= ScorePaper::letter && format.paper <= ScorePaper::orchestraPart
             && format.staffSpacing >= 34 && format.staffSpacing <= 80
             && format.barsPerSystem >= 1 && format.barsPerSystem <= 8
             && format.measureNumbers >= 0 && format.measureNumbers <= 16
-            && std::ranges::is_sorted(format.pageTurns)
-            && std::adjacent_find(format.pageTurns.begin(), format.pageTurns.end()) == format.pageTurns.end()
-            && std::ranges::all_of(format.pageTurns, [](Tick tick) { return tick > 0 && tick < endOfTimeline; });
+            && breaksValid(format.pageTurns) && breaksValid(format.systemBreaks);
     };
     if (!formatValid(score.conductor))
         return "The conductor score has invalid page settings.";

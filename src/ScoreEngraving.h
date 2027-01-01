@@ -37,6 +37,7 @@ struct ScoreSystem {
     std::function<float(Tick)> position;
     bool live{}, fullNames{true};
     std::function<float(Tick)> notePosition;
+    bool finalSystem{};
 };
 
 struct ScorePage {

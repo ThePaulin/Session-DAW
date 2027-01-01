@@ -98,14 +98,16 @@ private:
 
 var encodeFormat(const ScoreFormat& format)
 {
-    Array<var> turns;
+    Array<var> turns, systems;
     for (const auto tick : format.pageTurns)
         turns.add(number(tick));
+    for (const auto tick : format.systemBreaks)
+        systems.add(number(tick));
     return object({{"paper", static_cast<int>(format.paper)}, {"staffSpacing", format.staffSpacing},
                    {"barsPerSystem", format.barsPerSystem}, {"measureNumbers", format.measureNumbers},
                    {"landscape", static_cast<int>(format.landscape)}, {"groupRests", static_cast<int>(format.groupRests)},
                    {"showFilm", static_cast<int>(format.showFilm)}, {"concertPitch", static_cast<int>(format.concertPitch)},
-                   {"pageTurns", var(turns)}});
+                   {"pageTurns", var(turns)}, {"systemBreaks", var(systems)}});
 }
 
 ScoreFormat decodeFormat(const Fields& fields)
@@ -119,11 +121,16 @@ ScoreFormat decodeFormat(const Fields& fields)
     format.groupRests = fields.integer32("groupRests") != 0;
     format.showFilm = fields.integer32("showFilm") != 0;
     format.concertPitch = fields.integer32("concertPitch") != 0;
-    for (const auto& turn : fields.array("pageTurns")) {
-        if (!turn.isInt() && !turn.isInt64())
-            throw std::runtime_error("Invalid score page turn.");
-        format.pageTurns.push_back(static_cast<juce::int64>(turn));
-    }
+    auto readBreaks = [&](const Identifier& name, std::vector<Tick>& breaks) {
+        for (const auto& tick : fields.array(name)) {
+            if (!tick.isInt() && !tick.isInt64())
+                throw std::runtime_error("Invalid score break position.");
+            breaks.push_back(static_cast<juce::int64>(tick));
+        }
+    };
+    readBreaks("pageTurns", format.pageTurns);
+    if (fields.has("systemBreaks"))
+        readBreaks("systemBreaks", format.systemBreaks);
     return format;
 }
 
@@ -139,7 +146,8 @@ var encodeScore(const ScoreSettings& score)
         markings.add(object({{"id", number(marking.id)}, {"track", number(marking.track)}, {"tick", number(marking.tick)},
                              {"length", number(marking.length)}, {"kind", static_cast<int>(marking.kind)},
                              {"text", asText(marking.text)}}));
-    return object({{"cueId", asText(score.cueId)}, {"conductor", encodeFormat(score.conductor)},
+    return object({{"cueId", asText(score.cueId)}, {"credit", asText(score.credit)}, {"edition", asText(score.edition)},
+                   {"finalBarline", static_cast<int>(score.finalBarline)}, {"conductor", encodeFormat(score.conductor)},
                    {"parts", var(parts)}, {"rests", var(rests)}, {"text", var(markings)}});
 }
 
@@ -147,6 +155,9 @@ ScoreSettings decodeScore(const Fields& fields)
 {
     ScoreSettings score;
     score.cueId = fields.text("cueId");
+    if (fields.has("credit")) score.credit = fields.text("credit");
+    if (fields.has("edition")) score.edition = fields.text("edition");
+    if (fields.has("finalBarline")) score.finalBarline = fields.integer32("finalBarline") != 0;
     score.conductor = decodeFormat(fields.child("conductor"));
     for (const auto& value : fields.array("parts")) {
         const Fields part(value);

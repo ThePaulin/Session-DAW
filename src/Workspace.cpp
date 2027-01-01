@@ -2010,7 +2010,7 @@ void Workspace::buildScoreInspector(Inspector& form)
         }
     }
     const auto& format = session().score.format(part);
-    const StringArray pageSizes{"US Letter", "A4", "US Tabloid", "A3"};
+    const StringArray pageSizes{"US Letter", "A4", "US Tabloid", "A3", "Orchestral Part (9 x 12 in)"};
     form.heading("SCORE INSPECTOR", "Page Layout", engraving.heading(part));
     form.text("Cue identifier", asText(session().score.cueId));
     form.choice("Paper size", pageSizes, pageSizes[static_cast<int>(format.paper)]);
@@ -2021,12 +2021,20 @@ void Workspace::buildScoreInspector(Inspector& form)
     form.choice("Film cues and timecode", {"Show", "Hide"}, format.showFilm ? "Show" : "Hide");
     if (part)
         form.choice("Multimeasure rests", {"Group", "Show each bar"}, format.groupRests ? "Group" : "Show each bar");
-    else
+    else {
         form.choice("Conductor pitch", {"Concert", "Written"}, format.concertPitch ? "Concert" : "Written");
-    StringArray turns;
-    for (const auto tick : format.pageTurns)
-        turns.add(String(timing.barBeatAt(tick).bar));
-    form.text("Page turns (bar numbers)", turns.joinIntoString(", "));
+        form.text("Score credit", asText(session().score.credit));
+        form.text("Edition", asText(session().score.edition));
+        form.choice("End of cue", {"Final barline", "Continues"}, session().score.finalBarline ? "Final barline" : "Continues");
+    }
+    const auto barNumbers = [&](const std::vector<Tick>& positions) {
+        StringArray labels;
+        for (const auto tick : positions)
+            labels.add(String(timing.barBeatAt(tick).bar));
+        return labels.joinIntoString(", ");
+    };
+    form.text("System breaks (bar numbers)", barNumbers(format.systemBreaks));
+    form.text("Page turns (bar numbers)", barNumbers(format.pageTurns));
     form.commit([this, part, pageSizes] {
         auto format = session().score.format(part);
         const auto spacing = integerValue(inspector->get("Staff spacing (34-80)"));
@@ -2046,25 +2054,38 @@ void Workspace::buildScoreInspector(Inspector& form)
             format.groupRests = inspector->get("Multimeasure rests") == "Group";
         else
             format.concertPitch = inspector->get("Conductor pitch") == "Concert";
-        format.pageTurns.clear();
-        for (const auto& value : StringArray::fromTokens(inspector->get("Page turns (bar numbers)"), ",", {})) {
-            if (value.trim().isEmpty())
-                continue;
-            const auto bar = integerValue(value);
-            const auto tick = bar ? timing.tickAtBarBeat(*bar, 1) : std::nullopt;
-            if (!tick || *tick <= 0 || *tick >= endOfTimeline) {
-                status("Enter page-turn bar numbers from bar 2 onward, separated by commas.", true);
-                return;
+        const auto readBreaks = [&](const String& field, std::vector<Tick>& positions) {
+            positions.clear();
+            for (const auto& value : StringArray::fromTokens(inspector->get(field), ",", {})) {
+                if (value.trim().isEmpty())
+                    continue;
+                const auto bar = integerValue(value);
+                const auto tick = bar ? timing.tickAtBarBeat(*bar, 1) : std::nullopt;
+                if (!tick || *tick <= 0 || *tick >= endOfTimeline)
+                    return false;
+                positions.push_back(*tick);
             }
-            format.pageTurns.push_back(*tick);
+            std::ranges::sort(positions);
+            positions.erase(std::ranges::unique(positions).begin(), positions.end());
+            return true;
+        };
+        if (!readBreaks("Page turns (bar numbers)", format.pageTurns)
+            || !readBreaks("System breaks (bar numbers)", format.systemBreaks)) {
+            status("Enter break locations from bar 2 onward as comma-separated bar numbers.", true);
+            return;
         }
-        std::ranges::sort(format.pageTurns);
-        const auto repeated = std::ranges::unique(format.pageTurns);
-        format.pageTurns.erase(repeated.begin(), repeated.end());
         const auto cueId = inspector->get("Cue identifier").trim().toStdString();
-        edit("Edit score page layout", [part, format, cueId](Session& cue) {
+        const auto credit = inspector->get("Score credit").trim().toStdString();
+        const auto edition = inspector->get("Edition").trim().toStdString();
+        const auto finalBarline = inspector->get("End of cue") == "Final barline";
+        edit("Edit score page layout", [part, format, cueId, credit, edition, finalBarline](Session& cue) {
             cue.score.cueId = cueId;
             cue.score.editFormat(part) = format;
+            if (!part) {
+                cue.score.credit = credit;
+                cue.score.edition = edition;
+                cue.score.finalBarline = finalBarline;
+            }
         });
     });
     form.action("Preview...", [this, part] { showScorePreview(part ? ScoreOutput::part : ScoreOutput::conductor, part); });

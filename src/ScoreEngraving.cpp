@@ -16,7 +16,9 @@ constexpr float space = scoreLineSpace;
 constexpr float staffHalf = 2 * space;
 constexpr float markHeight = 65;
 constexpr float signatureWidth = 66;
-constexpr float pageMargin = 36;
+constexpr float paperInset = 57; // 20 mm safe area on both sides.
+constexpr float pageTop = 36;
+constexpr float stemWidth = space * 0.12f;
 constexpr std::array<int, 7> naturals{0, 2, 4, 5, 7, 9, 11};
 constexpr std::array<int, 7> sharpOrder{3, 0, 4, 1, 5, 2, 6};
 constexpr std::array<int, 7> flatOrder{6, 2, 5, 1, 4, 0, 3};
@@ -94,6 +96,20 @@ void glyph(Graphics& g, juce_wchar character, float x, float y, float em = 16)
     letters.draw(g);
 }
 
+struct NoteheadGlyph {
+    juce_wchar code;
+    float width, upY, downY;
+};
+
+NoteheadGlyph noteheadGlyph(int power, bool cross)
+{
+    // Bravura 1.482 SMuFL stemUpSE and stemDownNW, converted from staff spaces.
+    if (cross) return {0xe0a9, 1.16f * space, -0.444f * space, 0.44f * space};
+    if (power == 0) return {0xe0a2, 1.688f * space, 0, 0};
+    return {static_cast<juce_wchar>(power == 1 ? 0xe0a3 : 0xe0a4), 1.18f * space,
+            -0.168f * space, 0.168f * space};
+}
+
 void hline(Graphics& g, float left, float right, float y, float weight = 0.55f)
 {
     g.fillRect(left, y - weight / 2, std::max(0.0f, right - left), weight);
@@ -105,6 +121,16 @@ void vline(Graphics& g, float x, float top, float bottom, bool live = false)
         g.drawVerticalLine(roundToInt(x), top, bottom);
     else
         g.fillRect(x, top, 0.65f, bottom - top);
+}
+
+void endBarline(Graphics& g, float right, float top, float bottom, bool final)
+{
+    if (final) {
+        vline(g, right - 4.0f, top, bottom);
+        g.fillRect(right - 2.5f, top, 2.5f, bottom - top);
+    } else {
+        vline(g, right, top, bottom);
+    }
 }
 
 void label(Graphics& g, const String& text, float x, float y, float width, float height,
@@ -124,6 +150,7 @@ Point<int> paperSize(const ScoreFormat& format)
         case ScorePaper::a4: size = {595, 842}; break;
         case ScorePaper::tabloid: size = {792, 1224}; break;
         case ScorePaper::a3: size = {842, 1191}; break;
+        case ScorePaper::orchestraPart: size = {648, 864}; break;
     }
     return format.landscape ? Point<int>{size.y, size.x} : size;
 }
@@ -171,6 +198,27 @@ std::vector<Tick> notatedLengths(Tick duration)
     return result;
 }
 
+// Start each rest on a visible subdivision of the meter. In particular, an
+// offbeat tail reaches the next beat before it uses a longer rest.
+std::vector<Tick> restLengths(Tick start, Tick end, Tick barStart, const Event& meter)
+{
+    const auto unit = beatLength(meter.denominator);
+    const auto pulse = meter.numerator >= 6 && meter.numerator % 3 == 0 ? unit * 3 : unit;
+    std::vector<Tick> rests;
+    while (start < end) {
+        const auto offset = start - barStart;
+        if (start == barStart && end - start == unit * meter.numerator)
+            return notatedLengths(end - start);
+        Tick length = std::min(end - start, pulse - offset % pulse);
+        if (offset % (2 * pulse) == 0 && end - start >= 2 * pulse)
+            length = 2 * pulse;
+        const auto glyphLengths = notatedLengths(length);
+        rests.insert(rests.end(), glyphLengths.begin(), glyphLengths.end());
+        start += length;
+    }
+    return rests;
+}
+
 void drawRest(Graphics& g, Rhythm value, float x, float y)
 {
     glyph(g, static_cast<juce_wchar>(0xe4e3 + value.power), x - 4, y + (value.power == 0 ? -space : 0));
@@ -193,11 +241,10 @@ void tie(Graphics& g, float start, float end, float y, bool up)
     g.fillPath(curve);
 }
 
-void articulation(Graphics& g, const Note& note, float x, float y, bool above)
+void articulation(Graphics& g, const Note& note, float x, float y, float aboveStaff, bool above)
 {
     const auto a = note.articulation;
-    const auto side = above ? -1.0f : 1.0f;
-    const auto markY = y + side * 8;
+    const auto markY = y + (above ? -4.0f : 4.0f);
     juce_wchar symbol{};
     switch (a) {
         case Articulation::accent: symbol = 0xe4a0; break;
@@ -214,11 +261,12 @@ void articulation(Graphics& g, const Note& note, float x, float y, bool above)
         if (a == Articulation::pizzicato) name = "pizz.";
         if (a == Articulation::sforzando) name = "sfz";
         if (a == Articulation::spiccato) name = "spicc.";
-        label(g, name, x - 30, markY - 5, 60, 11, Justification::centred, 9);
+        label(g, name, x - 30, markY + (above ? -9.0f : 0.0f), 60, 11, Justification::centred, 9);
     }
     if (note.ornament != Note::Ornament::none) {
         constexpr std::array<juce_wchar, 4> symbols{0, 0xe4c0, 0xe566, 0xe567};
-        glyph(g, symbols[static_cast<int>(note.ornament)], x - 4, y - (symbol ? 18 : 13));
+        const bool articulationAbove = symbol && above;
+        glyph(g, symbols[static_cast<int>(note.ornament)], x - 4, aboveStaff - (articulationAbove ? 13 : 6));
     }
 }
 }
@@ -372,7 +420,8 @@ bool ScoreEngraving::canGroup(const ScoreBar& bar, Id part, bool first) const
         return false;
     if (std::ranges::any_of(cue.score.text, [&](const ScoreText& text) {
             return (text.track == 0 || text.track == part) && text.tick < bar.end
-                && text.tick + std::max<Tick>(text.length, 1) > bar.start;
+                && text.tick + std::max<Tick>(text.length, 1) > bar.start
+                && !(first && text.kind == ScoreTextKind::rehearsal && text.tick == bar.start);
         }))
         return false;
     const auto& format = cue.score.format(part);
@@ -381,7 +430,7 @@ bool ScoreEngraving::canGroup(const ScoreBar& bar, Id part, bool first) const
         if (at < bar.start || at >= bar.end)
             return false;
         if (event.lane == Lane::marker)
-            return format.showFilm;
+            return format.showFilm && (!first || at != bar.start);
         return !first || at != bar.start;
     });
 }
@@ -397,6 +446,9 @@ std::vector<ScoreBar> ScoreEngraving::printBars(Id part) const
     std::vector<Tick> turns;
     for (const auto tick : format.pageTurns)
         turns.push_back(timing.barStart(tick));
+    for (const auto tick : format.systemBreaks)
+        turns.push_back(timing.barStart(tick));
+    std::ranges::sort(turns);
     for (const auto& bar : bars) {
         const bool turn = std::ranges::binary_search(turns, bar.start);
         if (grouping && !turn && canGroup(bar, part, false)) {
@@ -448,23 +500,25 @@ std::vector<ScorePage> ScoreEngraving::paginate(ScoreOutput output, Id selectedP
         const auto paper = paperSize(format);
         const auto baseStaves = stavesFor(part, markHeight);
         const float height = (baseStaves.empty() ? markHeight : baseStaves.back().y) + 32;
-        const float scale = std::min(part ? 1.12f : 1.0f, (paper.y - 2 * pageMargin - 74) / height);
-        const float width = (paper.x - 2 * pageMargin) / scale;
+        const float scale = std::min(part ? 1.33f : 1.0f, (paper.y - 2 * pageTop - 82) / height);
+        const float width = (paper.x - 2 * paperInset) / scale;
         const auto bars = printBars(part);
         const auto firstPage = pages.size();
-        std::vector<Tick> turns;
+        std::vector<Tick> turns, breaks;
         for (const auto tick : format.pageTurns)
             turns.push_back(timing.barStart(tick));
+        for (const auto tick : format.systemBreaks)
+            breaks.push_back(timing.barStart(tick));
         auto newPage = [&] {
             pages.push_back({part, paper, {}, scale, static_cast<int>(pages.size() - firstPage + 1)});
         };
         newPage();
-        float top = 64 / scale;
+        float top = 72 / scale;
         for (std::size_t first = 0; first < bars.size();) {
             const bool turn = std::ranges::binary_search(turns, bars[first].start);
-            if (!pages.back().systems.empty() && (turn || (top + height) * scale > paper.y - 2 * pageMargin - 10)) {
+            if (!pages.back().systems.empty() && (turn || (top + height) * scale > paper.y - 2 * pageTop - 10)) {
                 newPage();
-                top = 64 / scale;
+                top = 72 / scale;
             }
             const bool fullNames = first == 0;
             const float x = part ? signatureWidth : (fullNames ? 98 : 64) + signatureWidth;
@@ -472,7 +526,8 @@ std::vector<ScorePage> ScoreEngraving::paginate(ScoreOutput output, Id selectedP
             std::size_t last = first + 1;
             float weight = barWeight(bars[first], part);
             while (last < bars.size() && last - first < static_cast<std::size_t>(target)
-                   && !std::ranges::binary_search(turns, bars[last].start)) {
+                   && !std::ranges::binary_search(turns, bars[last].start)
+                   && !std::ranges::binary_search(breaks, bars[last].start)) {
                 const auto extra = barWeight(bars[last], part);
                 if ((weight + extra) * 60 > width - x)
                     break;
@@ -489,6 +544,7 @@ std::vector<ScorePage> ScoreEngraving::paginate(ScoreOutput output, Id selectedP
             system.top = top;
             system.bottom = top + height;
             system.fullNames = fullNames;
+            system.finalSystem = last == bars.size();
             struct Column { ScoreBar bar; Range<float> span; float noteInset; };
             std::vector<Column> columns;
             const auto available = width - x;
@@ -533,13 +589,26 @@ void ScoreEngraving::drawPage(Graphics& g, const ScorePage& page, const String& 
     g.fillAll(Colours::white);
     g.setColour(ui::scoreInk);
     const auto id = asText(cue.score.cueId);
-    const auto headingText = page.part ? heading(page.part) + " / Written pitch" : heading(page.part);
-    label(g, title, pageMargin, 29, page.paper.x - 2 * pageMargin, 28, Justification::centred, 23, true);
-    label(g, id.isNotEmpty() ? id + " / " + headingText : headingText, pageMargin, 57,
-          page.paper.x - 2 * pageMargin, 20, Justification::centred, 14);
-    label(g, String(page.number) + " / " + String(page.total), pageMargin, page.paper.y - 34,
-          page.paper.x - 2 * pageMargin, 14, Justification::centredRight, 10);
-    g.addTransform(AffineTransform::scale(page.scale).translated(pageMargin, pageMargin));
+    const auto width = page.paper.x - 2 * paperInset;
+    auto headingText = page.part ? title + " / Written pitch" : heading(page.part);
+    if (page.part && music.at(page.part).notes.empty())
+        headingText += " / Tacet";
+    label(g, page.part ? heading(page.part) : title, paperInset, 29, width, 28, Justification::centred, 23, true);
+    label(g, id.isNotEmpty() ? id + " / " + headingText : headingText, paperInset, 57, width, 20,
+          Justification::centred, 14);
+    StringArray credits;
+    if (!cue.score.credit.empty()) credits.add(asText(cue.score.credit));
+    if (!cue.score.edition.empty()) credits.add(asText(cue.score.edition));
+    label(g, credits.joinIntoString(" / "), paperInset, 79, width, 15, Justification::centred, 11);
+    if (page.total > 1)
+        label(g, String(page.number) + " / " + String(page.total), paperInset, page.paper.y - 34,
+              width, 14, page.number % 2 ? Justification::centredRight : Justification::centredLeft, 10);
+    if (cue.score.finalBarline && !page.systems.empty() && page.systems.back().finalSystem) {
+        const auto out = cue.score.format(page.part).showFilm ? filmCode(page.systems.back().bars.back().end) : String{};
+        label(g, out.isEmpty() ? "End of cue" : "Cue out TC " + out, paperInset, page.paper.y - 56,
+              width, 15, Justification::centredRight, 11, true);
+    }
+    g.addTransform(AffineTransform::scale(page.scale).translated(paperInset, pageTop));
     for (const auto& system : page.systems)
         drawSystem(g, system, page.part);
 }
@@ -563,8 +632,10 @@ void ScoreEngraving::drawMarks(Graphics& g, const ScoreSystem& system, Id part, 
         glyph(g, 0xe1d5, left + 4, tempoY + 12, 12);
         label(g, "= " + String(tempo->bpm, 2).trimCharactersAtEnd("0").trimCharactersAtEnd("."),
               left + 13, tempoY, 72, 15, Justification::centredLeft, 11, true);
+        if (!system.live && tempo->tick < from)
+            label(g, "(tempo reminder)", left + 53, tempoY, 94, 15, Justification::centredLeft, 9);
     }
-    float afterTempo = left + 78;
+    float afterTempo = left + (system.live || signatureChange(cue, Lane::tempo, from) ? 78.0f : 136.0f);
     for (const auto& event : cue.events) {
         if (event.tick > from && event.lane == Lane::tempo && visible(event.tick)) {
             const auto x = std::max(afterTempo, system.position(event.tick) + 2);
@@ -578,7 +649,7 @@ void ScoreEngraving::drawMarks(Graphics& g, const ScoreSystem& system, Id part, 
         const auto pictureStart = std::max(from, timing.tickAt(cue.picture->secondsAt(0)));
         const auto code = filmCode(pictureStart);
         if (pictureStart < to && code.isNotEmpty())
-            label(g, "TC " + code, left, tempoY, width - 2, 15, Justification::centredRight, 10);
+            label(g, "System start TC " + code, left, tempoY, width - 2, 15, Justification::centredRight, 10);
     }
     if (format.showFilm) {
         std::vector<std::pair<Tick, const Event*>> markers;
@@ -591,7 +662,8 @@ void ScoreEngraving::drawMarks(Graphics& g, const ScoreSystem& system, Id part, 
             const auto x = std::max(left, system.position(tick)) + 3;
             const auto next = i + 1 < markers.size() ? system.position(markers[i + 1].first) : system.right;
             const auto code = marker->frame && cue.picture ? asText(cue.picture->timecodeAt(*marker->frame)) : filmCode(tick);
-            const auto text = code.isEmpty() ? asText(marker->text) : asText(marker->text) + "  " + code;
+            const auto name = asText(marker->text);
+            const auto text = code.isEmpty() ? name : name + (marker->frame && tick != 0 ? " / Hit TC " : " / TC ") + code;
             label(g, text, x, markerY, std::min(next, system.right) - x, 14, Justification::centredLeft, 10, true);
         }
     }
@@ -608,14 +680,15 @@ void ScoreEngraving::drawMarks(Graphics& g, const ScoreSystem& system, Id part, 
         }
     }
 
+    const auto notationX = [&](Tick tick) { return system.notePosition ? system.notePosition(tick) : system.position(tick) + 6; };
     for (const auto& mark : cue.score.text) {
         const auto staff = std::ranges::find(system.staves, mark.track, &ScoreStaff::track);
         if (mark.track && staff == system.staves.end())
             continue;
         const auto y = mark.track ? staff->y : rehearsalY;
         if (isHairpin(mark.kind)) {
-            const auto start = std::max(left, system.position(std::max(mark.tick, from)));
-            const auto end = std::min(system.right, system.position(std::min(mark.tick + mark.length, to)));
+            const auto start = std::max(left, notationX(std::max(mark.tick, from)));
+            const auto end = std::min(system.right, notationX(std::min(mark.tick + mark.length, to)));
             if (end <= start || mark.tick >= to || mark.tick + mark.length <= from)
                 continue;
             const auto shapeAt = [&](Tick tick) {
@@ -624,7 +697,7 @@ void ScoreEngraving::drawMarks(Graphics& g, const ScoreSystem& system, Id part, 
             };
             const auto opening = shapeAt(std::max(mark.tick, from));
             const auto closing = shapeAt(std::min(mark.tick + mark.length, to));
-            const auto level = y + (mark.track ? 24.0f : 3.0f);
+            const auto level = y + (mark.track ? 25.0f : 3.0f);
             g.drawLine(start, level - opening, end, level - closing, 0.75f);
             g.drawLine(start, level + opening, end, level + closing, 0.75f);
             if (hits)
@@ -633,11 +706,16 @@ void ScoreEngraving::drawMarks(Graphics& g, const ScoreSystem& system, Id part, 
         }
         if (!visible(mark.tick))
             continue;
-        const auto x = std::max(left, system.position(mark.tick)) + 3;
         const auto text = asText(mark.text);
         const bool rehearsal = mark.kind == ScoreTextKind::rehearsal;
         const bool dynamic = mark.kind == ScoreTextKind::dynamic;
-        const auto top = mark.track ? y + (dynamic ? 13.0f : -24.0f) : y;
+        const auto x = dynamic ? std::max(left, notationX(mark.tick) - 2) : std::max(left, system.position(mark.tick)) + 3;
+        float top = mark.track ? y + (dynamic ? 20.0f : -24.0f) : y;
+        if (dynamic && mark.track) {
+            for (const auto& note : notesBetween(mark.track, mark.tick, mark.tick + 1))
+                if (note.start == mark.tick && belongsOnStaff(*staff, note.note->pitch, part))
+                    top = std::max(top, noteY(*staff, note.note->pitch, mark.tick, part) + 10);
+        }
         const auto maxWidth = std::min({system.right - x, 220.0f, std::max(24.0f, text.length() * (rehearsal ? 7.6f : 6.1f) + 8)});
         if (maxWidth < 4)
             continue;
@@ -679,7 +757,12 @@ void ScoreEngraving::drawStaffBar(Graphics& g, const ScoreSystem& system, const 
         hline(g, centre - half, centre + half, staff.y, 3);
         vline(g, centre - half, staff.y - 4, staff.y + 4);
         vline(g, centre + half, staff.y - 4, staff.y + 4);
-        label(g, String(bar.count), centre - 20, staff.y - 27, 40, 15, Justification::centred, 13, true);
+        if (!staff.lower) {
+            const auto count = String(bar.count);
+            const auto range = String(bar.number) + "-" + String(bar.number + bar.count - 1);
+            label(g, count, centre - 14, staff.y - 26, 28, 14, Justification::centred, 12, true);
+            label(g, range, centre - half, staff.y + 10, 2 * half, 12, Justification::centred, 9);
+        }
         return;
     }
 
@@ -712,15 +795,30 @@ void ScoreEngraving::drawStaffBar(Graphics& g, const ScoreSystem& system, const 
             start += length;
         }
     }
-    for (const auto* rest : music.at(staff.track).rests) {
+    const auto* meter = ui::conductorAt(cue, Lane::meter, bar.start);
+    const auto visibleRests = [&](const WrittenRest* rest) {
         if (staff.lower || rest->tick >= bar.end || rest->tick + rest->length <= bar.start)
+            return false;
+        const auto& events = occupied[rest->voice - 1];
+        return std::ranges::none_of(events, [&](const auto& event) {
+            return event.first < rest->tick + rest->length && event.second > rest->tick;
+        });
+    };
+    std::vector<const WrittenRest*> writtenRests;
+    for (const auto* rest : music.at(staff.track).rests) {
+        if (!visibleRests(rest))
             continue;
+        writtenRests.push_back(rest);
+        occupied[rest->voice - 1].emplace_back(std::max(bar.start, rest->tick), std::min(bar.end, rest->tick + rest->length));
+    }
+    const bool twoVoices = !occupied[0].empty() && !occupied[1].empty();
+    const auto restY = [&](int voice) { return staff.y + (twoVoices ? (voice == 1 ? -9.0f : 10.0f) : 0.0f); };
+    for (const auto* rest : writtenRests) {
         auto start = std::max(bar.start, rest->tick);
         const auto end = std::min(bar.end, rest->tick + rest->length);
-        occupied[rest->voice - 1].emplace_back(start, end);
-        for (const auto length : notatedLengths(end - start)) {
+        const auto y = restY(rest->voice);
+        for (const auto length : restLengths(start, end, bar.start, *meter)) {
             const auto x = xAt(start);
-            const auto y = staff.y + (rest->voice == 2 ? 6.0f : 0.0f);
             if (x >= left && x < right) {
                 drawRest(g, rhythm(length), x, y);
                 if (hits)
@@ -730,12 +828,13 @@ void ScoreEngraving::drawStaffBar(Graphics& g, const ScoreSystem& system, const 
         }
     }
 
-    const bool twoVoices = !occupied[1].empty();
-    if (occupied[0].empty() && !twoVoices) {
+    if (occupied[0].empty() && occupied[1].empty()) {
         drawRest(g, {0}, centre, staff.y);
     } else {
-        for (int voice = 0; voice < (twoVoices ? 2 : 1); ++voice) {
-            const auto y = staff.y + (twoVoices ? (voice == 0 ? -6 : 7) : 0);
+        for (int voice = 0; voice < 2; ++voice) {
+            if (occupied[voice].empty())
+                continue;
+            const auto y = restY(voice + 1);
             auto fillGap = [&](Tick start, Tick end) {
                 if (end - start < quarter / 8)
                     return;
@@ -743,7 +842,7 @@ void ScoreEngraving::drawStaffBar(Graphics& g, const ScoreSystem& system, const 
                     drawRest(g, {0}, centre, y);
                     return;
                 }
-                for (const auto length : notatedLengths(end - start)) {
+                for (const auto length : restLengths(start, end, bar.start, *meter)) {
                     const auto x = xAt(start);
                     if (x >= left && x + 6 < right)
                         drawRest(g, rhythm(length), x, y);
@@ -762,25 +861,69 @@ void ScoreEngraving::drawStaffBar(Graphics& g, const ScoreSystem& system, const 
     }
 
     std::ranges::stable_sort(heads, [](const Head& a, const Head& b) {
-        return std::tuple(a.start, a.source->note->voice, a.y) < std::tuple(b.start, b.source->note->voice, b.y);
+        return std::tuple(a.start, a.source->note->voice, a.end, a.y)
+             < std::tuple(b.start, b.source->note->voice, b.end, b.y);
     });
-    struct Stem {
-        Tick start{}, end{};
+    struct Chord {
+        std::size_t first{}, last{};
+        int voice{}, flags{};
+        bool up{};
         float x{}, inner{}, outer{};
-        int flags{}, voice{};
-        bool up{}, selected{}, triplet{};
+        bool visible{};
     };
-    std::vector<Stem> stems;
+    std::vector<Chord> chords;
+    std::array<std::vector<std::size_t>, 2> voices;
+    for (std::size_t first = 0; first < heads.size();) {
+        const auto& head = heads[first];
+        const auto voice = head.source->note->voice;
+        auto last = first + 1;
+        while (last < heads.size() && heads[last].start == head.start
+               && heads[last].source->note->voice == voice && heads[last].end == head.end)
+            ++last;
+        const auto middle = (head.y + heads[last - 1].y) / 2;
+        voices[voice - 1].push_back(chords.size());
+        chords.push_back({first, last, voice, std::max(0, head.duration.power - 2),
+                          twoVoices ? voice == 1 : middle >= staff.y});
+        first = last;
+    }
+
+    std::vector<std::vector<std::size_t>> beamGroups;
+    const auto unit = beatLength(meter->denominator);
+    const auto beat = meter->numerator >= 6 && meter->numerator % 3 == 0 ? 3 * unit : unit;
+    for (const auto& voice : voices) {
+        for (std::size_t first = 0; first < voice.size();) {
+            auto last = first + 1;
+            const auto& chord = chords[voice[first]];
+            const auto& start = heads[chord.first];
+            const auto nextBeat = bar.start + ((start.start - bar.start) / beat + 1) * beat;
+            while (chord.flags && last < voice.size()) {
+                const auto& previous = chords[voice[last - 1]];
+                const auto& next = chords[voice[last]];
+                const auto& note = heads[next.first];
+                if (next.flags != chord.flags || note.duration.triplet != start.duration.triplet
+                    || note.start != heads[previous.first].end || note.start >= nextBeat)
+                    break;
+                ++last;
+            }
+            auto& group = beamGroups.emplace_back(voice.begin() + first, voice.begin() + last);
+            if (!twoVoices && group.size() > 1) {
+                float total = 0;
+                for (const auto index : group) {
+                    const auto& item = chords[index];
+                    total += (heads[item.first].y + heads[item.last - 1].y) / 2 - staff.y;
+                }
+                for (const auto index : group)
+                    chords[index].up = total >= 0;
+            }
+            first = last;
+        }
+    }
+
     std::map<int, int> accidentals;
     int activeKey = 100;
-    for (std::size_t first = 0; first < heads.size();) {
-        auto& root = heads[first];
-        const auto voice = root.source->note->voice;
-        auto last = first + 1;
-        while (last < heads.size() && heads[last].start == root.start
-               && heads[last].source->note->voice == voice && heads[last].end == root.end)
-            ++last;
-        const bool up = twoVoices ? voice == 1 : (root.y + heads[last - 1].y) / 2 >= staff.y;
+    for (auto& chord : chords) {
+        const auto& root = heads[chord.first];
+        const auto up = chord.up;
         float previousY = -10000;
         bool shifted = false;
         int accidentalColumn = 0;
@@ -789,22 +932,31 @@ void ScoreEngraving::drawStaffBar(Graphics& g, const ScoreSystem& system, const 
             activeKey = fifths;
             accidentals.clear();
         }
-        for (auto i = first; i < last; ++i) {
-            auto& head = heads[i];
+        const auto symbol = noteheadGlyph(root.duration.power, percussion);
+        const auto halfWidth = symbol.width / 2;
+        chord.x = root.x + (up ? halfWidth - stemWidth : -halfWidth);
+        chord.inner = up ? -10000.0f : 10000.0f;
+        chord.outer = up ? root.y - 14 : heads[chord.last - 1].y + 14;
+        for (auto i = chord.first; i < chord.last; ++i) {
+            const auto& head = heads[i];
             const auto& note = *head.source->note;
             if (head.x + 5 < left || head.x >= right)
                 continue;
-            shifted = head.y - previousY <= space / 2 && !shifted;
+            const float interval = head.y - previousY;
+            shifted = interval > 0 && interval <= space / 2 && !shifted;
             previousY = head.y;
-            const auto x = head.x + (shifted ? (up ? -4.5f : 4.5f) : 0.0f);
+            const auto shift = (up ? 1 : -1) * (symbol.width - stemWidth);
+            const auto x = head.x + (shifted ? shift : 0.0f);
+            const bool topAnchor = up != shifted;
+            const auto stemY = head.y + (topAnchor ? symbol.upY : symbol.downY);
+            chord.inner = up ? std::max(chord.inner, stemY + 0.16f) : std::min(chord.inner, stemY - 0.16f);
+            chord.visible = true;
             g.setColour(head.selected ? ui::accent.darker(0.55f) : ui::scoreInk);
             for (auto line = staff.y - 3 * space; line >= head.y - 0.1f; line -= space)
                 hline(g, x - 5, x + 5, line, 0.65f);
             for (auto line = staff.y + 3 * space; line <= head.y + 0.1f; line += space)
                 hline(g, x - 5, x + 5, line, 0.65f);
-            const auto headGlyph = percussion ? 0xe0a9 : head.duration.power == 0 ? 0xe0a2
-                : head.duration.power == 1 ? 0xe0a3 : 0xe0a4;
-            glyph(g, static_cast<juce_wchar>(headGlyph), x - 3, head.y);
+            glyph(g, symbol.code, x - halfWidth, head.y);
             if (!percussion) {
                 const auto step = head.written.step;
                 const auto found = accidentals.find(step);
@@ -817,14 +969,12 @@ void ScoreEngraving::drawStaffBar(Graphics& g, const ScoreSystem& system, const 
                 }
             }
             if (head.duration.dot)
-                g.fillEllipse(x + 5, head.y - 2.4f, 1.6f, 1.6f);
-            if (!head.continuation && i == first) {
-                const bool hasDynamic = std::ranges::any_of(cue.score.text, [&](const ScoreText& mark) {
-                    return mark.track == staff.track && mark.kind == ScoreTextKind::dynamic && mark.tick == head.start;
-                });
-                const bool above = !up || hasDynamic || note.articulation == Articulation::legato;
-                articulation(g, note, x, above ? std::min(head.y, staff.y - staffHalf)
-                                               : std::max(heads[last - 1].y, staff.y + staffHalf), above);
+                g.fillEllipse(x + halfWidth + 1, head.y - 2.4f, 1.6f, 1.6f);
+            if (!head.continuation && i == chord.first) {
+                const auto aboveStaff = std::min(head.y, staff.y - staffHalf);
+                const bool above = !up || note.articulation == Articulation::legato;
+                articulation(g, note, x, above ? aboveStaff : std::max(heads[chord.last - 1].y, staff.y + staffHalf),
+                             aboveStaff, above);
             }
             if (head.tied) {
                 const auto limit = head.end < system.bars.back().end ? system.right : right;
@@ -837,45 +987,44 @@ void ScoreEngraving::drawStaffBar(Graphics& g, const ScoreSystem& system, const 
                 hits->push_back({ScoreHit::Kind::note, note.id, head.source->region, staff.track, head.source->start,
                                  {x - 5, head.y - 4, 11, 9}});
         }
-        if (root.x >= left && root.x < right && root.duration.power != 0) {
-            const auto high = root.y, low = heads[last - 1].y;
-            stems.push_back({root.start, root.end, root.x + (up ? 2.4f : -2.7f), up ? low : high,
-                             up ? high - 13 : low + 13, std::max(0, root.duration.power - 2),
-                             voice, up, root.selected, root.duration.triplet});
-        }
-        first = last;
     }
 
-    for (std::size_t first = 0; first < stems.size();) {
-        const auto& stem = stems[first];
-        auto last = first + 1;
-        const auto nextBeat = timing.nextBeat(stem.start);
-        while (last < stems.size() && stem.flags && stems[last].flags == stem.flags
-               && stems[last].voice == stem.voice && stems[last].up == stem.up
-               && stems[last].start == stems[last - 1].end && stems[last].start < nextBeat)
-            ++last;
-        const bool beam = last > first + 1;
-        float outer = stem.outer;
+    for (const auto& group : beamGroups) {
+        const auto first = std::ranges::find_if(group, [&](auto index) { return chords[index].visible; });
+        if (first == group.end() || heads[chords[*first].first].duration.power == 0)
+            continue;
+        const auto last = std::find_if(group.rbegin(), group.rend(), [&](auto index) { return chords[index].visible; });
+        const auto& firstStem = chords[*first];
+        const auto& lastStem = chords[*last];
+        const bool beam = group.size() > 1;
+        auto outer = firstStem.outer;
         if (beam)
-            for (auto i = first + 1; i < last; ++i)
-                outer = stem.up ? std::min(outer, stems[i].outer) : std::max(outer, stems[i].outer);
-        for (auto i = first; i < last; ++i) {
-            const auto& item = stems[i];
-            g.setColour(item.selected ? ui::accent.darker(0.55f) : ui::scoreInk);
-            vline(g, item.x, std::min(outer, item.inner), std::max(outer, item.inner));
-            if (item.flags && !beam)
-                glyph(g, static_cast<juce_wchar>(0xe240 + 2 * (item.flags - 1) + (item.up ? 0 : 1)),
-                      item.x, outer);
+            for (const auto index : group)
+                if (chords[index].visible)
+                    outer = firstStem.up ? std::min(outer, chords[index].outer) : std::max(outer, chords[index].outer);
+        for (const auto index : group) {
+            const auto& stem = chords[index];
+            if (!stem.visible)
+                continue;
+            g.setColour(heads[stem.first].selected ? ui::accent.darker(0.55f) : ui::scoreInk);
+            const float top = std::min(outer, stem.inner), bottom = std::max(outer, stem.inner);
+            g.fillRect(stem.x, top, stemWidth, bottom - top);
+            if (stem.flags && !beam) {
+                // Stem-side flag anchors from the same Bravura metadata.
+                constexpr std::array<float, 3> upY{-0.04f, -0.088f, 0.376f};
+                constexpr std::array<float, 3> downY{0.132f, 0.128f, -0.448f};
+                const auto offset = (stem.up ? upY : downY)[static_cast<std::size_t>(stem.flags - 1)] * space;
+                glyph(g, static_cast<juce_wchar>(0xe240 + 2 * (stem.flags - 1) + (stem.up ? 0 : 1)),
+                      stem.x + 0.06f, outer + offset);
+            }
         }
         g.setColour(ui::scoreInk);
-        const auto lastX = stems[last - 1].x;
         if (beam)
-            for (int flag = 0; flag < stem.flags; ++flag)
-                hline(g, stem.x, lastX + 0.65f, outer + (stem.up ? 1 : -1) * flag * 2.7f, 1.7f);
-        if (stem.triplet)
-            label(g, "3", (stem.x + lastX) / 2 - 5, outer + (stem.up ? -13.0f : 1.0f), 10, 12,
+            for (int flag = 0; flag < firstStem.flags; ++flag)
+                hline(g, firstStem.x, lastStem.x + stemWidth, outer + (firstStem.up ? 1 : -1) * flag * 2.7f, 1.7f);
+        if (heads[firstStem.first].duration.triplet)
+            label(g, "3", (firstStem.x + lastStem.x) / 2 - 5, outer + (firstStem.up ? -13.0f : 1.0f), 10, 12,
                   Justification::centred, 9);
-        first = last;
     }
 }
 
@@ -938,7 +1087,8 @@ void ScoreEngraving::drawStaff(Graphics& g, const ScoreSystem& system, const Sco
         digits(meter.denominator, staff.y + space);
     };
     keySignature(from, staveLeft + 18);
-    if (const auto* meter = ui::conductorAt(cue, Lane::meter, from))
+    if (const auto* meter = system.live || system.fullNames ? ui::conductorAt(cue, Lane::meter, from)
+                                                          : signatureChange(cue, Lane::meter, from))
         meterSignature(*meter, system.x - 11);
 
     {
@@ -962,7 +1112,8 @@ void ScoreEngraving::drawStaff(Graphics& g, const ScoreSystem& system, const Sco
     }
     if (!system.live) {
         g.setColour(ui::scoreInk);
-        vline(g, system.right, staff.y - staffHalf, staff.y + staffHalf);
+        const float reach = percussion ? 3 : staffHalf;
+        endBarline(g, system.right, staff.y - reach, staff.y + reach, system.finalSystem && cue.score.finalBarline);
     }
 }
 
@@ -993,6 +1144,8 @@ void ScoreEngraving::drawSystem(Graphics& g, const ScoreSystem& system, Id part,
                     if (at >= system.x && at < system.right)
                         vline(g, at, top.y - staffHalf, end + staffHalf, system.live);
                 }
+                if (!system.live && system.finalSystem && cue.score.finalBarline)
+                    endBarline(g, system.right, top.y - staffHalf, end + staffHalf, true);
             }
             first = last;
         }
