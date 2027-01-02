@@ -393,7 +393,7 @@ Workspace::Workspace(File appData, bool useAudio)
                          &playButton, &startButton, &stopButton, &loopButton, &previousButton, &nextButton, &locateButton,
                          &undoButton, &redoButton, &addTrackButton, &addRegionButton, &addEventButton,
                          &itemsButton, &noteButton, &articulationButton, &slotButton, &zoomOutButton, &zoomInButton,
-                         &syncButton, &inspectorButton, &midiButton, &recordButton})
+                         &syncButton, &inspectorButton, &midiButton, &recordButton, &scorePartButton, &scorePrintButton})
         addAndMakeVisible(*button);
     for (std::size_t index = 0; index < tabs.size(); ++index) {
         addAndMakeVisible(tabs[index]);
@@ -480,6 +480,14 @@ Workspace::Workspace(File appData, bool useAudio)
         seek(session().region(id)->start, true);
     };
     timeline.notes.edit = [this](const auto& label, const auto& change) { return edit(label, change); };
+    timeline.scorePage.enter = [this](Id track, Tick tick, int pitch, Tick length, int voice) {
+        enterScoreNote(track, tick, pitch, length, voice);
+    };
+    timeline.scorePage.enterRest = [this](Id track, Tick tick, Tick length, int voice) { enterScoreRest(track, tick, length, voice); };
+    timeline.scorePage.selectItem = [this](const ScoreHit& item, bool additive) { selectScoreItem(item, additive); };
+    timeline.scorePalette.action = timeline.scorePage.action = [this](int tool, Component& anchor) { scoreAction(tool, anchor); };
+    scorePartButton.onClick = [this] { scoreAction(scorePart, scorePartButton); };
+    scorePrintButton.onClick = [this] { showScorePrint(scorePrintButton); };
     timeline.notes.select = [this](auto ids) { chooseNotes(std::move(ids)); };
     timeline.notes.unavailable = [this](Route route) {
         return instruments.info(route).status == SlotStatus::unavailable;
@@ -535,6 +543,7 @@ Workspace::Workspace(File appData, bool useAudio)
 Workspace::~Workspace()
 {
     stopTimer();
+    scorePreview.reset();
     midiPorts.reset();
     if (syncWindow) {
         syncWindow->getContentComponent()->setLookAndFeel(nullptr);
@@ -618,6 +627,10 @@ void Workspace::resized()
     if (view == Timeline::View::edit) {
         place(noteButton, toolbar, 62);
         place(articulationButton, toolbar, 84);
+    }
+    if (scoreView) {
+        place(scorePartButton, toolbar, 126);
+        place(scorePrintButton, toolbar, 65, 10);
     }
     if (view == Timeline::View::edit || view == Timeline::View::arrange)
         place(slotButton, toolbar, 54, 12);
@@ -835,6 +848,11 @@ void Workspace::startPlayback(const ClockReading& reading)
 void Workspace::changeView(Timeline::View selected)
 {
     view = selected;
+    selectedScoreItem.reset();
+    editScoreLayout = false;
+    if (view == Timeline::View::score && timeline.scorePage.part() && session().selectedTrack()
+        && session().selectedTrack() != timeline.scorePage.part())
+        timeline.setScorePart(0);
     for (std::size_t index = 0; index < tabs.size(); ++index)
         tabs[index].setToggleState(index == static_cast<std::size_t>(view), dontSendNotification);
     timeline.setView(view);
@@ -844,8 +862,12 @@ void Workspace::changeView(Timeline::View selected)
         button->setVisible(view == Timeline::View::edit);
     slotButton.setVisible(view == Timeline::View::edit || view == Timeline::View::arrange);
     midiButton.setVisible(view == Timeline::View::edit || view == Timeline::View::arrange);
+    scorePartButton.setVisible(view == Timeline::View::score);
+    scorePrintButton.setVisible(view == Timeline::View::score);
     refresh();
     resized();
+    if (view == Timeline::View::score)
+        timeline.scorePage.reveal();
 }
 
 void Workspace::refresh()
@@ -869,6 +891,7 @@ void Workspace::refresh()
     articulationButton.setEnabled(!session().noteSelection.empty());
     timeline.setCueTitle(cueName);
     timeline.refresh();
+    scorePartButton.setButtonText(timeline.scorePage.part() ? timeline.scorePage.engraving.heading(timeline.scorePage.part()) : "Full Score");
     const auto seconds = transport.update(clock.read());
     updateReadouts(seconds, timing.tickAt(seconds));
     buildInspector();
@@ -879,7 +902,8 @@ void Workspace::updateInspectorVisibility()
 {
     inspectorViewport.setVisible(inspectorOpen);
     const bool hasPicture = session().picture.has_value();
-    const bool showPreview = inspectorOpen && (hasPicture || session().selection.kind == SelectionKind::picture);
+    const bool showPreview = inspectorOpen && (session().selection.kind == SelectionKind::picture
+                                               || (hasPicture && view != Timeline::View::score));
     for (auto* component : std::array<Component*, 5>{&picturePreview, &pictureScrubber, &frameBack, &frameForward, &sourceCode}) {
         component->setVisible(showPreview);
         component->setEnabled(hasPicture);
@@ -888,6 +912,14 @@ void Workspace::updateInspectorVisibility()
 
 void Workspace::chooseSelection(Selection item)
 {
+    const bool hadScoreFocus = editScoreLayout || selectedScoreItem.has_value();
+    editScoreLayout = false;
+    selectedScoreItem.reset();
+    timeline.scorePage.focusItem(0);
+    if (hadScoreFocus) {
+        if (session().selection == item)
+            buildInspector();
+    }
     if (session().selection == item)
         return;
     history.select(item);
@@ -899,6 +931,7 @@ void Workspace::chooseNotes(std::vector<Id> ids)
     history.selectNotes(std::move(ids));
     articulationButton.setEnabled(!session().noteSelection.empty());
     timeline.notes.repaint();
+    timeline.scorePage.repaint();
     buildInspector();
 }
 
@@ -1008,6 +1041,11 @@ void Workspace::replace(Session incoming, File file, String name)
     monitoredVoices.clear();
     allocation = {};
     ++cueGeneration;
+    selectedScoreItem.reset();
+    timeline.scorePage.focusItem(0);
+    if (scorePreview)
+        scorePreview->setVisible(false);
+    timeline.setScorePart(0);
     ++importRequest;
     if (syncWindow)
         syncWindow->exitModalState(0);
@@ -1078,13 +1116,18 @@ void Workspace::buildInspector()
 {
     const auto previousY = inspectorViewport.getViewPositionY();
     const auto selected = session().selection;
-    const bool sameSelection = inspector && inspector->getComponentID() == String(static_cast<int>(selected.kind))
-        + ":" + String(selected.id);
+    auto identity = String(static_cast<int>(selected.kind)) + ":" + String(selected.id);
+    if (view == Timeline::View::score)
+        identity += ":score:" + String(static_cast<int>(editScoreLayout)) + ":" + String(selectedScoreItem ? selectedScoreItem->id : 0)
+            + ":" + String(timeline.scorePage.part()) + ":" + String(session().noteSelection.empty() ? 0 : session().noteSelection.front());
+    const bool sameSelection = inspector && inspector->getComponentID() == identity;
     inspectorViewport.setViewedComponent(nullptr, false);
     inspector = std::make_unique<Inspector>();
-    inspector->setComponentID(String(static_cast<int>(selected.kind)) + ":" + String(selected.id));
+    inspector->setComponentID(identity);
     auto& form = *inspector;
-    if (selected.kind == SelectionKind::track) {
+    if (view == Timeline::View::score && selected.kind != SelectionKind::picture && selected.kind != SelectionKind::conductor) {
+        buildScoreInspector(form);
+    } else if (selected.kind == SelectionKind::track) {
         const auto track = *session().track(selected.id);
         form.heading("INSTRUMENT", asText(track.name), asText(track.section));
         form.text("Name", asText(track.name));
@@ -1301,6 +1344,26 @@ void Workspace::duplicateTrack(Id id)
                 cue.regions.push_back(std::move(region));
             }
         }
+        const auto layout = std::ranges::find(cue.score.parts, id, &PartFormat::track);
+        if (layout != cue.score.parts.end()) {
+            auto part = *layout;
+            part.track = copy.id;
+            cue.score.parts.push_back(std::move(part));
+        }
+        const auto rests = cue.score.rests;
+        for (auto rest : rests)
+            if (rest.track == id) {
+                rest.id = cue.allocateId();
+                rest.track = copy.id;
+                cue.score.rests.push_back(rest);
+            }
+        const auto marks = cue.score.text;
+        for (auto mark : marks)
+            if (mark.track == id) {
+                mark.id = cue.allocateId();
+                mark.track = copy.id;
+                cue.score.text.push_back(std::move(mark));
+            }
         cue.selection = {SelectionKind::track, copy.id};
     });
     timeline.revealTrack(session().selectedTrack());
@@ -1449,6 +1512,7 @@ void Workspace::removeSelected()
             const auto position = std::distance(cue.tracks.begin(), found);
             cue.tracks.erase(found);
             std::erase_if(cue.regions, [selected](const Region& item) { return item.track == selected.id; });
+            cue.score.removeTrack(selected.id);
             std::erase_if(cue.resources, [selected](const Resource& item) { return item.track == selected.id; });
             cue.selection = {};
             if (!cue.tracks.empty()) {
@@ -1799,6 +1863,13 @@ bool Workspace::keyPressed(const KeyPress& key)
             case 'n': newButton.onClick(); return true;
             case 'o': open(); return true;
             case 's': save(key.getModifiers().isShiftDown()); return true;
+            case 'p':
+                if (view == Timeline::View::score) {
+                    const auto part = timeline.scorePage.part();
+                    showScorePreview(part ? ScoreOutput::part : ScoreOutput::conductor, part);
+                    return true;
+                }
+                break;
             case 'z': undo(key.getModifiers().isShiftDown()); return true;
             case 'y': undo(true); return true;
             default: break;
@@ -1813,11 +1884,213 @@ bool Workspace::keyPressed(const KeyPress& key)
         toggleRecord();
     else if (code == KeyPress::homeKey)
         seek(0, true);
-    else if (code == KeyPress::deleteKey || code == KeyPress::backspaceKey)
-        removeSelected();
+    else if (code == KeyPress::deleteKey || code == KeyPress::backspaceKey) {
+        if (view == Timeline::View::score && session().selection.kind != SelectionKind::conductor
+            && session().selection.kind != SelectionKind::picture)
+            removeScoreItem();
+        else
+            removeSelected();
+    }
+    else if (view == Timeline::View::score && (code == KeyPress::upKey || code == KeyPress::downKey)
+             && !session().noteSelection.empty()) {
+        const auto delta = (code == KeyPress::upKey ? 1 : -1) * (key.getModifiers().isShiftDown() ? 12 : 1);
+        scoreEditSelected("Transpose score notes", [delta](Note& note) { note.pitch = std::clamp(note.pitch + delta, 0, 127); });
+    }
     else
         return false;
     return true;
+}
+
+void Workspace::buildScoreInspector(Inspector& form)
+{
+    const auto part = timeline.scorePage.part();
+    const auto& engraving = timeline.scorePage.engraving;
+    const auto* region = session().selection.kind == SelectionKind::region ? session().region(session().selection.id) : nullptr;
+    const auto& selected = session().noteSelection;
+    const auto* instrument = session().track(session().selectedTrack());
+    auto layoutButton = [&] {
+        form.action("Page Layout...", [this] { editScoreLayout = true; buildInspector(); });
+    };
+
+    if (!editScoreLayout && region && instrument && !selected.empty()) {
+        const auto note = *std::ranges::find(region->notes, selected.front(), &Note::id);
+        const bool single = selected.size() == 1;
+        const bool written = part || !session().score.conductor.concertPitch;
+        const auto display = engraving.displayedPitch(*instrument, note, part);
+        const String pitchField = written ? "Written pitch (MIDI)" : "Concert pitch (MIDI)";
+        const auto name = display >= 0 && display <= 127 ? MidiMessage::getMidiNoteName(display, true, true, 4) : String(display);
+        const int transpose = note.pitch - display;
+        form.heading("SCORE INSPECTOR", single ? name : String(static_cast<int>(selected.size())) + " notes", asText(instrument->name));
+        if (single) {
+            form.text(pitchField, String(display));
+            form.text("Position (bar.beat+ticks)", ui::positionLabel(timing, region->start + note.start));
+            form.text("Duration (quarter notes)", durationLabel(note.length));
+        }
+        form.choice("Voice", {"1", "2"}, String(note.voice));
+        form.commit([this, regionId = region->id, pitchField, transpose, single] {
+            const auto* original = session().region(regionId);
+            if (!original)
+                return;
+            const int voice = inspector->get("Voice").getIntValue();
+            if (!single) {
+                scoreEditSelected("Edit notation voice", [voice](Note& item) { item.voice = voice; });
+                return;
+            }
+            const auto pitch = integerValue(inspector->get(pitchField));
+            const auto tick = ui::parsePosition(timing, inspector->get("Position (bar.beat+ticks)"));
+            const auto length = durationValue(inspector->get("Duration (quarter notes)"));
+            if (!pitch || *pitch + transpose < 0 || *pitch + transpose > 127 || !tick || !length
+                || *tick < original->start || *tick >= endOfTimeline || *length > endOfTimeline - *tick) {
+                status("Enter a playable MIDI value and a position at or after the region start.", true);
+                return;
+            }
+            const auto offset = *tick - original->start;
+            scoreEditSelected("Edit score note", [=](Note& item) {
+                item.pitch = *pitch + transpose;
+                item.start = offset;
+                item.length = *length;
+                item.voice = voice;
+            });
+            seek(*tick, true);
+        });
+        form.action("Articulation...", [this] { showArticulations(&scorePartButton); }, 1);
+        form.action("Delete", [this] { removeScoreItem(); }, 1);
+        layoutButton();
+        return;
+    }
+    if (!editScoreLayout && selectedScoreItem) {
+        const auto id = selectedScoreItem->id;
+        const auto rest = std::ranges::find(session().score.rests, id, &WrittenRest::id);
+        const auto mark = std::ranges::find(session().score.text, id, &ScoreText::id);
+        if (rest != session().score.rests.end()) {
+            form.heading("SCORE INSPECTOR", "Written Rest", instrument ? asText(instrument->name) : String{});
+            form.text("Position (bar.beat+ticks)", ui::positionLabel(timing, rest->tick));
+            form.text("Duration (quarter notes)", durationLabel(rest->length));
+            form.choice("Voice", {"1", "2"}, String(rest->voice));
+            form.commit([this, original = *rest]() mutable {
+                const auto tick = ui::parsePosition(timing, inspector->get("Position (bar.beat+ticks)"));
+                const auto length = durationValue(inspector->get("Duration (quarter notes)"));
+                const auto voice = inspector->get("Voice").getIntValue();
+                if (!tick || !length || *tick >= endOfTimeline || *length > endOfTimeline - *tick) {
+                    status("Enter a rest position and duration inside the cue.", true);
+                    return;
+                }
+                if (std::ranges::any_of(session().regions, [&](const Region& region) {
+                    return region.track == original.track && std::ranges::any_of(region.notes, [&](const Note& note) {
+                        const auto start = region.start + note.start;
+                        return note.voice == voice && start < *tick + *length && start + note.length > *tick;
+                    });
+                })) {
+                    status("Choose an empty span or another voice for the rest.", true);
+                    return;
+                }
+                original.tick = *tick;
+                original.length = *length;
+                original.voice = voice;
+                if (edit("Edit written rest", [original](Session& cue) {
+                    const auto item = std::ranges::find(cue.score.rests, original.id, &WrittenRest::id);
+                    if (item != cue.score.rests.end())
+                        *item = original;
+                }))
+                    seek(*tick, true);
+            });
+            form.action("Delete Rest", [this] { removeScoreItem(); });
+            layoutButton();
+            return;
+        }
+        if (mark != session().score.text.end()) {
+            auto name = asText(mark->text);
+            if (name.isEmpty())
+                name = mark->kind == ScoreTextKind::crescendo ? "Crescendo" : "Diminuendo";
+            form.heading("SCORE INSPECTOR", name, instrument ? asText(instrument->name) : String("All staves"));
+            form.action("Edit Marking...", [this, item = *mark] { editScoreText(item.kind, item); });
+            form.action("Delete Marking", [this] { removeScoreItem(); });
+            layoutButton();
+            return;
+        }
+    }
+    const auto& format = session().score.format(part);
+    const StringArray pageSizes{"US Letter", "A4", "US Tabloid", "A3", "Orchestral Part (9 x 12 in)"};
+    form.heading("SCORE INSPECTOR", "Page Layout", engraving.heading(part));
+    form.text("Cue identifier", asText(session().score.cueId));
+    form.choice("Paper size", pageSizes, pageSizes[static_cast<int>(format.paper)]);
+    form.choice("Orientation", {"Portrait", "Landscape"}, format.landscape ? "Landscape" : "Portrait");
+    form.text("Staff spacing (34-80)", String(format.staffSpacing));
+    form.text("Bars per system (1-8)", String(format.barsPerSystem));
+    form.text("Measure number interval (0-16)", String(format.measureNumbers));
+    form.choice("Film cues and timecode", {"Show", "Hide"}, format.showFilm ? "Show" : "Hide");
+    if (part)
+        form.choice("Multimeasure rests", {"Group", "Show each bar"}, format.groupRests ? "Group" : "Show each bar");
+    else {
+        form.choice("Conductor pitch", {"Concert", "Written"}, format.concertPitch ? "Concert" : "Written");
+        form.text("Score credit", asText(session().score.credit));
+        form.text("Edition", asText(session().score.edition));
+        form.choice("End of cue", {"Final barline", "Continues"}, session().score.finalBarline ? "Final barline" : "Continues");
+    }
+    const auto barNumbers = [&](const std::vector<Tick>& positions) {
+        StringArray labels;
+        for (const auto tick : positions)
+            labels.add(String(timing.barBeatAt(tick).bar));
+        return labels.joinIntoString(", ");
+    };
+    form.text("System breaks (bar numbers)", barNumbers(format.systemBreaks));
+    form.text("Page turns (bar numbers)", barNumbers(format.pageTurns));
+    form.commit([this, part, pageSizes] {
+        auto format = session().score.format(part);
+        const auto spacing = integerValue(inspector->get("Staff spacing (34-80)"));
+        const auto bars = integerValue(inspector->get("Bars per system (1-8)"));
+        const auto interval = integerValue(inspector->get("Measure number interval (0-16)"));
+        if (!spacing || !bars || !interval) {
+            status("Enter whole numbers for spacing, bars and measure labels.", true);
+            return;
+        }
+        format.paper = static_cast<ScorePaper>(pageSizes.indexOf(inspector->get("Paper size")));
+        format.staffSpacing = *spacing;
+        format.barsPerSystem = *bars;
+        format.measureNumbers = *interval;
+        format.landscape = inspector->get("Orientation") == "Landscape";
+        format.showFilm = inspector->get("Film cues and timecode") == "Show";
+        if (part)
+            format.groupRests = inspector->get("Multimeasure rests") == "Group";
+        else
+            format.concertPitch = inspector->get("Conductor pitch") == "Concert";
+        const auto readBreaks = [&](const String& field, std::vector<Tick>& positions) {
+            positions.clear();
+            for (const auto& value : StringArray::fromTokens(inspector->get(field), ",", {})) {
+                if (value.trim().isEmpty())
+                    continue;
+                const auto bar = integerValue(value);
+                const auto tick = bar ? timing.tickAtBarBeat(*bar, 1) : std::nullopt;
+                if (!tick || *tick <= 0 || *tick >= endOfTimeline)
+                    return false;
+                positions.push_back(*tick);
+            }
+            std::ranges::sort(positions);
+            positions.erase(std::ranges::unique(positions).begin(), positions.end());
+            return true;
+        };
+        if (!readBreaks("Page turns (bar numbers)", format.pageTurns)
+            || !readBreaks("System breaks (bar numbers)", format.systemBreaks)) {
+            status("Enter break locations from bar 2 onward as comma-separated bar numbers.", true);
+            return;
+        }
+        const auto cueId = inspector->get("Cue identifier").trim().toStdString();
+        const auto credit = inspector->get("Score credit").trim().toStdString();
+        const auto edition = inspector->get("Edition").trim().toStdString();
+        const auto finalBarline = inspector->get("End of cue") == "Final barline";
+        edit("Edit score page layout", [part, format, cueId, credit, edition, finalBarline](Session& cue) {
+            cue.score.cueId = cueId;
+            cue.score.editFormat(part) = format;
+            if (!part) {
+                cue.score.credit = credit;
+                cue.score.edition = edition;
+                cue.score.finalBarline = finalBarline;
+            }
+        });
+    });
+    form.action("Preview...", [this, part] { showScorePreview(part ? ScoreOutput::part : ScoreOutput::conductor, part); });
+    if (editScoreLayout)
+        form.action("Back to Selection", [this] { editScoreLayout = false; buildInspector(); });
 }
 
 void Workspace::buildNoteInspector(Inspector& form, const Region& region)
@@ -1878,7 +2151,7 @@ void Workspace::buildNoteInspector(Inspector& form, const Region& region)
         form.action("Show Patch Status", [this, trackId = region.track] { showSlots(trackId); });
 }
 
-void Workspace::showArticulations()
+void Workspace::showArticulations(Component* anchor)
 {
     const auto trackId = session().selectedTrack();
     const auto* track = session().track(trackId);
@@ -1894,7 +2167,7 @@ void Workspace::showArticulations()
             title += separator + "Atypical";
         catalog.addItem(title, [this, articulation] { assignArticulation(articulation); });
     }
-    menu(std::move(catalog), articulationButton);
+    menu(std::move(catalog), anchor ? *anchor : articulationButton);
 }
 
 void Workspace::assignArticulation(Articulation articulation)
@@ -2367,6 +2640,7 @@ void Workspace::verifyInterface(const juce::File& artifacts)
     const auto first = templates.folder().getChildFile("Chamber.orchestra");
     const auto second = templates.folder().getChildFile("Studio.orchestra");
     require(templates.save(first, session()).wasOk(), "save first user template");
+    changeView(Timeline::View::arrange);
     chooseSelection({SelectionKind::track, added});
     formText("Name", "Concert Harp");
     apply();

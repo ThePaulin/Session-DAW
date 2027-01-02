@@ -57,6 +57,8 @@ install(FILES "${ffmpeg_archive}" ${ffmpeg_notices} DESTINATION "${notice_destin
 install(FILES "${juce_SOURCE_DIR}/LICENSE.md" DESTINATION "${notice_destination}" RENAME JUCE-LICENSE.md)
 install(FILES "${juce_SOURCE_DIR}/modules/juce_audio_processors_headless/format_types/VST3_SDK/LICENSE.txt"
     DESTINATION "${notice_destination}" RENAME VST3-SDK-LICENSE.txt)
+install(FILES "${PROJECT_SOURCE_DIR}/assets/score/OFL.txt"
+    DESTINATION "${notice_destination}" RENAME Bravura-OFL.txt)
 if(APPLE)
     install(CODE [[
         set(app "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/$<TARGET_BUNDLE_DIR_NAME:session_daw>")

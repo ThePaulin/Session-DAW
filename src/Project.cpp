@@ -21,7 +21,7 @@ using juce::Identifier;
 using juce::Result;
 using juce::String;
 using juce::var;
-constexpr int fileVersion = 4;
+constexpr int fileVersion = 5;
 constexpr int preferencesVersion = 3;
 
 var object(std::initializer_list<std::pair<Identifier, var>> fields)
@@ -95,6 +95,86 @@ private:
     }
     const juce::DynamicObject* data{};
 };
+
+var encodeFormat(const ScoreFormat& format)
+{
+    Array<var> turns, systems;
+    for (const auto tick : format.pageTurns)
+        turns.add(number(tick));
+    for (const auto tick : format.systemBreaks)
+        systems.add(number(tick));
+    return object({{"paper", static_cast<int>(format.paper)}, {"staffSpacing", format.staffSpacing},
+                   {"barsPerSystem", format.barsPerSystem}, {"measureNumbers", format.measureNumbers},
+                   {"landscape", static_cast<int>(format.landscape)}, {"groupRests", static_cast<int>(format.groupRests)},
+                   {"showFilm", static_cast<int>(format.showFilm)}, {"concertPitch", static_cast<int>(format.concertPitch)},
+                   {"pageTurns", var(turns)}, {"systemBreaks", var(systems)}});
+}
+
+ScoreFormat decodeFormat(const Fields& fields)
+{
+    ScoreFormat format;
+    format.paper = static_cast<ScorePaper>(fields.integer32("paper"));
+    format.staffSpacing = fields.integer32("staffSpacing");
+    format.barsPerSystem = fields.integer32("barsPerSystem");
+    format.measureNumbers = fields.integer32("measureNumbers");
+    format.landscape = fields.integer32("landscape") != 0;
+    format.groupRests = fields.integer32("groupRests") != 0;
+    format.showFilm = fields.integer32("showFilm") != 0;
+    format.concertPitch = fields.integer32("concertPitch") != 0;
+    auto readBreaks = [&](const Identifier& name, std::vector<Tick>& breaks) {
+        for (const auto& tick : fields.array(name)) {
+            if (!tick.isInt() && !tick.isInt64())
+                throw std::runtime_error("Invalid score break position.");
+            breaks.push_back(static_cast<juce::int64>(tick));
+        }
+    };
+    readBreaks("pageTurns", format.pageTurns);
+    if (fields.has("systemBreaks"))
+        readBreaks("systemBreaks", format.systemBreaks);
+    return format;
+}
+
+var encodeScore(const ScoreSettings& score)
+{
+    Array<var> parts, rests, markings;
+    for (const auto& part : score.parts)
+        parts.add(object({{"track", number(part.track)}, {"format", encodeFormat(part.format)}}));
+    for (const auto& rest : score.rests)
+        rests.add(object({{"id", number(rest.id)}, {"track", number(rest.track)}, {"tick", number(rest.tick)},
+                          {"length", number(rest.length)}, {"voice", rest.voice}}));
+    for (const auto& marking : score.text)
+        markings.add(object({{"id", number(marking.id)}, {"track", number(marking.track)}, {"tick", number(marking.tick)},
+                             {"length", number(marking.length)}, {"kind", static_cast<int>(marking.kind)},
+                             {"text", asText(marking.text)}}));
+    return object({{"cueId", asText(score.cueId)}, {"credit", asText(score.credit)}, {"edition", asText(score.edition)},
+                   {"finalBarline", static_cast<int>(score.finalBarline)}, {"conductor", encodeFormat(score.conductor)},
+                   {"parts", var(parts)}, {"rests", var(rests)}, {"text", var(markings)}});
+}
+
+ScoreSettings decodeScore(const Fields& fields)
+{
+    ScoreSettings score;
+    score.cueId = fields.text("cueId");
+    if (fields.has("credit")) score.credit = fields.text("credit");
+    if (fields.has("edition")) score.edition = fields.text("edition");
+    if (fields.has("finalBarline")) score.finalBarline = fields.integer32("finalBarline") != 0;
+    score.conductor = decodeFormat(fields.child("conductor"));
+    for (const auto& value : fields.array("parts")) {
+        const Fields part(value);
+        score.parts.push_back({part.integer("track"), decodeFormat(part.child("format"))});
+    }
+    for (const auto& value : fields.array("rests")) {
+        const Fields rest(value);
+        score.rests.push_back({rest.integer("id"), rest.integer("track"), rest.integer("tick"),
+                               rest.integer("length"), rest.integer32("voice")});
+    }
+    for (const auto& value : fields.array("text")) {
+        const Fields mark(value);
+        score.text.push_back({mark.integer("id"), mark.integer("track"), mark.integer("tick"), mark.integer("length"),
+                              static_cast<ScoreTextKind>(mark.integer32("kind")), mark.text("text")});
+    }
+    return score;
+}
 
 bool windowsAbsolutePath(const String& path)
 {
@@ -182,7 +262,8 @@ var encode(const Session& session, DocumentKind kind)
         Array<var> notes, controllers;
         for (const auto& note : region.notes)
             notes.add(object({{"id", number(note.id)}, {"start", number(note.start)}, {"length", number(note.length)},
-                {"pitch", note.pitch}, {"velocity", note.velocity}, {"articulation", static_cast<int>(note.articulation)}}));
+                {"pitch", note.pitch}, {"velocity", note.velocity}, {"articulation", static_cast<int>(note.articulation)},
+                {"voice", note.voice}, {"ornament", static_cast<int>(note.ornament)}}));
         for (const auto& point : region.controllers)
             controllers.add(object({{"id", number(point.id)}, {"tick", number(point.tick)},
                                     {"number", point.number}, {"value", point.value}}));
@@ -216,7 +297,7 @@ var encode(const Session& session, DocumentKind kind)
                    {"nextId", number(session.nextId)}, {"tracks", var(tracks)}, {"regions", var(regions)},
                    {"events", var(events)}, {"resources", var(resources)}, {"playhead", number(session.playhead)},
                    {"midiGroups", var(groups)}, {"allocation", static_cast<int>(session.allocation)},
-                   {"chordWindowMs", session.chordWindowMs},
+                   {"chordWindowMs", session.chordWindowMs}, {"score", encodeScore(session.score)},
                    {"picture", picture}, {"playheadSeconds", session.playheadSeconds ? var(*session.playheadSeconds) : var{}},
                    {"selection", object({{"kind", static_cast<int>(session.selection.kind)},
                                          {"id", number(session.selection.id)}, {"notes", var(noteSelection)}})}});
@@ -239,6 +320,8 @@ Session decode(const var& json, const File& file, DocumentKind kind)
         throw std::runtime_error("This file uses an unsupported Session DAW version.");
 
     Session session;
+    if (version >= 5)
+        session.score = decodeScore(root.child("score"));
     if (version >= 4) {
         session.allocation = static_cast<AllocationMode>(root.integer32("allocation"));
         session.chordWindowMs = root.integer32("chordWindowMs");
@@ -313,6 +396,10 @@ Session decode(const var& json, const File& file, DocumentKind kind)
                 region.notes.push_back({note.integer("id"), note.integer("start"), note.integer("length"),
                     note.integer32("pitch"), note.integer32("velocity"),
                     static_cast<Articulation>(note.integer32("articulation"))});
+                if (version >= 5) {
+                    region.notes.back().voice = note.integer32("voice");
+                    region.notes.back().ornament = static_cast<Note::Ornament>(note.integer32("ornament"));
+                }
             }
             for (const auto& item : fields.array("controllers")) {
                 const Fields point(item);

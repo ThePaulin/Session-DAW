@@ -3,7 +3,7 @@ name: Native build
 on:
   pull_request:
   push:
-    branches: [main, codex/milestone-1-verify, codex/milestone-2-verify, codex/milestone-3-verify, codex/milestone-4-verify]
+    branches: [main, codex/milestone-1-verify, codex/milestone-2-verify, codex/milestone-3-verify, codex/milestone-4-verify, codex/milestone-5-verify]
 
 permissions:
   contents: read
@@ -57,3 +57,35 @@ jobs:
         with:
           name: midi-review-${{ matrix.preset }}
           path: build/midi-review
+      - name: Generate the score review plate
+        if: github.ref == 'refs/heads/codex/milestone-5-verify'
+        shell: bash
+        run: |
+          mkdir -p build/score-review
+          "$SESSION_DAW_FFMPEG" -hide_banner -loglevel error -y \
+            -f lavfi -i 'gradients=s=320x180:r=24:c0=0x162942:c1=0x4d827f:c2=0x9a7771:n=3:speed=0.02' \
+            -t 50 -an -c:v libx264 -pix_fmt yuv420p -timecode 01:12:30:00 'build/score-review/Tidal approach.mov'
+      - name: Capture score and native print on macOS
+        if: github.ref == 'refs/heads/codex/milestone-5-verify' && runner.os == 'macOS'
+        shell: bash
+        run: |
+          'build/macos/session_daw_artefacts/Debug/Session DAW.app/Contents/MacOS/Session DAW' \
+            --verify-milestone-5 --native-print --artifacts build/score-review
+      - name: Capture score and check Windows printing
+        if: github.ref == 'refs/heads/codex/milestone-5-verify' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $arguments = @('--verify-milestone-5', '--artifacts', 'build/score-review')
+          if (Get-Printer -Name 'Microsoft Print to PDF' -ErrorAction SilentlyContinue) {
+            $arguments += '--native-print'
+          } else {
+            Write-Host 'Microsoft Print to PDF is unavailable. Checking the Windows PDF export.'
+          }
+          $verification = Start-Process -FilePath 'build/windows/session_daw_artefacts/Debug/Session DAW.exe' `
+            -ArgumentList $arguments -Wait -NoNewWindow -PassThru
+          exit $verification.ExitCode
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.ref == 'refs/heads/codex/milestone-5-verify'
+        with:
+          name: score-review-${{ matrix.preset }}
+          path: build/score-review

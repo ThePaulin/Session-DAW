@@ -5,6 +5,7 @@
 #include "NoteEditor.h"
 #include "PictureMedia.h"
 #include "WorkspaceViews.h"
+#include "ScoreView.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace daw {
@@ -32,6 +33,7 @@ public:
     void setPictureThumbnails(const std::vector<PictureThumbnail>&);
     void zoom(double multiplier);
     void revealTrack(Id track);
+    void setScorePart(Id part);
     void setRecording(bool active) { recording = active; notes.recording = active; repaint(); notes.repaint(); }
     juce::Rectangle<int> laneBounds(Lane lane) const;
     juce::Rectangle<int> videoLaneBounds() const;
@@ -55,6 +57,8 @@ public:
     std::function<void(Id)> openRegion;
     std::function<void()> globalLayoutChanged;
     NoteEditor notes;
+    ScoreLayout scorePage;
+    ScorePalette scorePalette;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -97,7 +101,6 @@ private:
     View view{View::arrange};
     juce::ScrollBar horizontal{false}, vertical{true};
     juce::TextButton globalTracks{"Global Tracks"};
-    ScoreLayout scorePage;
     StageLayout stage;
     juce::Viewport scoreViewport;
     std::optional<Drag> drag;

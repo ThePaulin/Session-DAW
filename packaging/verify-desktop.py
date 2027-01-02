@@ -37,6 +37,9 @@ def verify(app, fixture_ffmpeg):
 
     if not runtime.is_file():
         raise RuntimeError(f"Bundled FFmpeg is missing: {runtime}")
+    bravura_license = notices.parent / "Bravura-OFL.txt"
+    if not bravura_license.is_file() or "SIL OPEN FONT LICENSE Version 1.1" not in bravura_license.read_text(encoding="utf-8"):
+        raise RuntimeError(f"Missing or invalid Bravura license: {bravura_license}")
     for name in ("FFmpeg-build.txt", "COPYING.LGPLv2.1", "LICENSE.md", "build-ffmpeg.sh", "ffmpeg-release.txt"):
         if not (notices / name).is_file():
             raise RuntimeError(f"Missing FFmpeg notice or build file: {name}")

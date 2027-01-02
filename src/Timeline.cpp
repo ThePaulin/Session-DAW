@@ -86,11 +86,12 @@ constexpr std::array lanes{Lane::marker, Lane::tempo, Lane::meter, Lane::key};
 }
 
 Timeline::Timeline(const Session& document, const TimeMap& map)
-    : notes(*this, document, map), session(document), timing(map), scorePage(document, *this), stage(document)
+    : notes(*this, document, map), scorePage(document, map, *this), session(document), timing(map), stage(document)
 {
     addChildComponent(notes);
     addChildComponent(stage);
     addChildComponent(scoreViewport);
+    addChildComponent(scorePalette);
     scoreViewport.setViewedComponent(&scorePage, false);
     scoreViewport.setScrollBarsShown(true, false);
     scoreViewport.setScrollBarThickness(scrollbar);
@@ -132,7 +133,8 @@ void Timeline::refresh()
     }
     updateScrollbars();
     notes.refresh();
-    scorePage.refresh(gridBounds().getRight(), scoreViewport.getHeight());
+    scorePage.rebuild();
+    scorePage.refresh(gridBounds().getRight(), scoreViewport.getHeight(), scorePalette.getWidth());
     stage.repaint();
     repaint();
 }
@@ -143,6 +145,8 @@ void Timeline::setView(View newView)
     vertical.setVisible(view == View::arrange);
     notes.setVisible(view == View::edit);
     scoreViewport.setVisible(view == View::score);
+    scorePalette.setVisible(view == View::score);
+    scorePage.hideActions();
     stage.setVisible(view == View::space);
     notes.refresh();
     resized();
@@ -160,6 +164,14 @@ void Timeline::setInspectorInset(int width)
 
 void Timeline::setCueTitle(String title) { scorePage.setCueTitle(std::move(title)); }
 
+void Timeline::setScorePart(Id part)
+{
+    scorePage.setPart(part);
+    scoreViewport.setViewPosition(0, 0);
+    resized();
+    repaint();
+}
+
 void Timeline::setPictureThumbnails(const std::vector<PictureThumbnail>& frames)
 {
     thumbnails = frames;
@@ -175,6 +187,8 @@ void Timeline::setPlayhead(Tick position, bool follow)
     if (follow && (playheadX() < columns.getStart() || playheadX() > columns.getEnd() - 12))
         horizontal.setCurrentRangeStart(std::max(0.0, static_cast<double>(position) / quarter - 0.5));
     repaint();
+    if (view == View::score)
+        scorePage.repaint();
 }
 
 void Timeline::zoom(double multiplier)
@@ -188,6 +202,8 @@ void Timeline::zoom(double multiplier)
                                         - (x - columns.getStart()) / pixelsPerQuarter));
     repaint();
     notes.repaint();
+    scorePage.hideActions();
+    scorePage.repaint();
 }
 
 void Timeline::revealTrack(Id track)
@@ -256,7 +272,9 @@ void Timeline::resized()
     notes.setBounds(0, top, right, std::max(0, bottom - top));
     scoreViewport.setBounds(0, top, right + scrollbar, std::max(0, bottom - top));
     // Reserve the vertical scrollbar gutter so the score never has an independent horizontal offset.
-    scorePage.refresh(right, scoreViewport.getHeight());
+    const auto paletteWidth = std::clamp(right / 5, 132, 191);
+    scorePage.refresh(right, scoreViewport.getHeight(), paletteWidth);
+    scorePalette.setBounds(0, top, paletteWidth, std::max(0, bottom - top));
     stage.setBounds(0, top, right + scrollbar, std::max(0, bottom - top));
     const auto columns = workspaceColumns();
     horizontal.setBounds(columns.getStart(), bottom, columns.getLength(), scrollbar);
@@ -270,6 +288,10 @@ void Timeline::updateScrollbars()
         last = std::max(last, region.start + region.length);
     for (const auto& event : session.events)
         last = std::max(last, eventTick(event, session, timing));
+    for (const auto& rest : session.score.rests)
+        last = std::max(last, rest.tick + rest.length);
+    for (const auto& mark : session.score.text)
+        last = std::max(last, mark.tick + mark.length);
     if (session.picture)
         last = std::max(last, timing.tickAt(session.picture->secondsAt(session.picture->frames)));
     const auto page = std::max(1.0, conductorColumns().getLength() / pixelsPerQuarter);
@@ -282,7 +304,13 @@ void Timeline::updateScrollbars()
     vertical.setCurrentRange(vertical.getCurrentRangeStart(), visible, dontSendNotification);
 }
 
-void Timeline::scrollBarMoved(ScrollBar*, double) { repaint(); notes.repaint(); }
+void Timeline::scrollBarMoved(ScrollBar*, double)
+{
+    repaint();
+    notes.repaint();
+    scorePage.hideActions();
+    scorePage.repaint();
+}
 
 int Timeline::toX(Tick tick) const
 {

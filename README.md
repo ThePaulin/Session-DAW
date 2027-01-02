@@ -4,7 +4,9 @@ Session DAW is a desktop digital audio workstation for film composers and orches
 
 ## Current build
 
-Session DAW opens a blank factory orchestra in Arrange. Edit the roster, MIDI regions and conductor events, and save the cue as a `.sessiondaw` project. Open a region in Edit to work in the linked staff and piano roll. Use **Articulation** to assign a technique to selected notes and **Slots** to configure its VST3 instrument. **Templates** saves reusable orchestra setups, including patch state. Score previews the cue's staff layout and Space previews the roster on the orchestral stage.
+Session DAW opens a blank factory orchestra in Arrange. Edit the roster, MIDI regions and conductor events, and save the cue as a `.sessiondaw` project. Open a region in Edit to work in the linked staff and piano roll. Use **Articulation** to assign a technique to selected notes and **Slots** to configure its VST3 instrument. **Templates** saves reusable orchestra setups, including patch state. Space previews the roster on the orchestral stage.
+
+In **Score**, choose Full Score or an individual part, enter notes and written rests, and add rehearsal marks, dynamics, techniques, and annotations. The score inspector controls paper size, spacing, and page turns. The **Print** menu opens previews and print commands for the conductor score, the selected part, and all parts. Preview also saves the current output as a PDF. [Milestone 5 verification record](docs/milestone-5-verification.md)
 
 The shared **Video** track imports H.264 MOV and MP4 picture, shows a transport-linked preview, and supports frame-locked markers and picture loops. **Sync Points** previews tempo and meter edits against selected picture hits. The desktop installers bundle FFmpeg for picture import. Unpackaged builds use a separate FFmpeg 7.1 or later. Set `SESSION_DAW_FFMPEG` to the executable path to override the default. [Desktop installers](docs/desktop-installers.md)
 
@@ -36,7 +38,7 @@ Use CMake 3.25 or newer and run the workflow for your platform from the reposito
 | macOS | Xcode with its macOS SDK selected | `cmake --workflow --preset macos` |
 | Windows x64 | Visual Studio 2022 or Build Tools with the Desktop development with C++ workload and a Windows SDK | `cmake --workflow --preset windows` |
 
-Each workflow configures a project under `build/`, builds the Debug app and its VST3 test fixture, and runs the Milestone 1–3 acceptance tests with CTest. The picture fixture also needs Python 3 and FFmpeg with `libx264`. GitHub Actions uses the same presets and provisions the fixture tools.
+Each workflow configures a project under `build/`, builds the Debug app and its VST3 test fixture, and runs the Milestone 1–5 acceptance tests with CTest. The picture fixture also needs Python 3 and FFmpeg with `libx264`. GitHub Actions uses the same presets and provisions the fixture tools.
 
 | Platform | Launch after building |
 | --- | --- |

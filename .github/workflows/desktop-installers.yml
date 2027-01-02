@@ -9,6 +9,7 @@ on:
         default: false
   pull_request:
     paths:
+      - 'assets/score/**'
       - '.gitattributes'
       - '.github/workflows/desktop-installers.yml'
       - 'cmake/PackageDesktop.cmake'
@@ -20,6 +21,7 @@ on:
   push:
     branches: [main, codex/bundle-ffmpeg]
     paths:
+      - 'assets/score/**'
       - '.gitattributes'
       - '.github/workflows/desktop-installers.yml'
       - 'cmake/PackageDesktop.cmake'
@@ -130,7 +132,7 @@ jobs:
             $uninstall = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/x', $msi, '/qn', '/norestart'
             if ($uninstall.ExitCode -ne 0) { throw "MSI uninstall failed ($($uninstall.ExitCode))" }
           }
-          foreach ($entry in @('Session DAW.exe', 'Tools/ffmpeg.exe', 'ThirdParty/FFmpeg')) {
+          foreach ($entry in @('Session DAW.exe', 'Tools/ffmpeg.exe', 'ThirdParty/FFmpeg', 'ThirdParty/Bravura-OFL.txt')) {
             if (Test-Path (Join-Path $root $entry)) { throw "Uninstall left $entry in place" }
           }
 

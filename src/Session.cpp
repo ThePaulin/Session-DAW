@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <set>
 #include <tuple>
 
@@ -150,7 +151,9 @@ std::string Session::validate() const
             if (!unique(note.id) || note.start < 0 || note.start >= endOfTimeline
                 || note.length <= 0 || note.length > endOfTimeline - note.start
                 || note.pitch < 0 || note.pitch > 127 || note.velocity < 1 || note.velocity > 127
-                || note.articulation < Articulation::sustain || note.articulation >= Articulation::count)
+                || note.articulation < Articulation::sustain || note.articulation >= Articulation::count
+                || note.voice < 1 || note.voice > 2
+                || note.ornament < Note::Ornament::none || note.ornament > Note::Ornament::turn)
                 return "A MIDI note has invalid timing, pitch, velocity or articulation.";
         std::set<std::pair<Tick, int>> controllerPositions;
         for (const auto& point : item.controllers)
@@ -158,6 +161,46 @@ std::string Session::validate() const
                 || point.number < 0 || point.number > 127 || point.value < 0 || point.value > 127
                 || !controllerPositions.emplace(point.tick, point.number).second)
                 return "A MIDI controller point has an invalid or duplicate value or position.";
+    }
+    auto formatValid = [](const ScoreFormat& format) {
+        const auto breaksValid = [](const std::vector<Tick>& ticks) {
+            return std::ranges::is_sorted(ticks)
+                && std::adjacent_find(ticks.begin(), ticks.end()) == ticks.end()
+                && std::ranges::all_of(ticks, [](Tick tick) { return tick > 0 && tick < endOfTimeline; });
+        };
+        return format.paper >= ScorePaper::letter && format.paper <= ScorePaper::orchestraPart
+            && format.staffSpacing >= 34 && format.staffSpacing <= 80
+            && format.barsPerSystem >= 1 && format.barsPerSystem <= 8
+            && format.measureNumbers >= 0 && format.measureNumbers <= 16
+            && breaksValid(format.pageTurns) && breaksValid(format.systemBreaks);
+    };
+    if (!formatValid(score.conductor))
+        return "The conductor score has invalid page settings.";
+    std::set<Id> formattedParts;
+    for (const auto& part : score.parts)
+        if (!track(part.track) || !formattedParts.insert(part.track).second || !formatValid(part.format))
+            return "An individual part has invalid page settings.";
+    std::map<std::pair<Id, int>, std::vector<const WrittenRest*>> writtenVoices;
+    for (const auto& rest : score.rests) {
+        if (!unique(rest.id) || !track(rest.track) || rest.tick < 0 || rest.tick >= endOfTimeline
+            || rest.length <= 0 || rest.length > endOfTimeline - rest.tick || rest.voice < 1 || rest.voice > 2)
+            return "A written rest has invalid timing or staff settings.";
+        writtenVoices[{rest.track, rest.voice}].push_back(&rest);
+    }
+    for (auto& [voice, rests] : writtenVoices) {
+        std::ranges::sort(rests, {}, &WrittenRest::tick);
+        for (std::size_t i = 1; i < rests.size(); ++i)
+            if (rests[i - 1]->tick + rests[i - 1]->length > rests[i]->tick)
+                return "Written rests in the same staff and voice must not overlap.";
+    }
+    for (const auto& marking : score.text) {
+        const bool hairpin = marking.kind == ScoreTextKind::crescendo || marking.kind == ScoreTextKind::diminuendo;
+        if (!unique(marking.id) || (marking.track != 0 && !track(marking.track)) || marking.tick < 0
+            || marking.tick >= endOfTimeline || marking.length > endOfTimeline - marking.tick
+            || (hairpin ? marking.length <= 0 : marking.length != 0 || !hasText(marking.text))
+            || marking.kind < ScoreTextKind::text || marking.kind > ScoreTextKind::diminuendo
+            || (marking.kind == ScoreTextKind::rehearsal && marking.track != 0))
+            return "A score marking has an invalid position, scope or text.";
     }
     if (!std::ranges::is_sorted(events, eventOrder))
         return "Conductor events must be sorted by position.";
@@ -222,7 +265,31 @@ bool Session::sameContent(const Session& other) const
 {
     return tracks == other.tracks && regions == other.regions && events == other.events
         && resources == other.resources && picture == other.picture && midiGroups == other.midiGroups
-        && allocation == other.allocation && chordWindowMs == other.chordWindowMs;
+        && allocation == other.allocation && chordWindowMs == other.chordWindowMs && score == other.score;
+}
+
+const ScoreFormat& ScoreSettings::format(Id part) const
+{
+    static const ScoreFormat defaults;
+    if (part == 0)
+        return conductor;
+    const auto found = std::ranges::find(parts, part, &PartFormat::track);
+    return found == parts.end() ? defaults : found->format;
+}
+
+ScoreFormat& ScoreSettings::editFormat(Id part)
+{
+    if (part == 0)
+        return conductor;
+    const auto found = std::ranges::find(parts, part, &PartFormat::track);
+    return found == parts.end() ? parts.emplace_back(PartFormat{part, {}}).format : found->format;
+}
+
+void ScoreSettings::removeTrack(Id track)
+{
+    std::erase_if(parts, [track](const PartFormat& part) { return part.track == track; });
+    std::erase_if(rests, [track](const WrittenRest& rest) { return rest.track == track; });
+    std::erase_if(text, [track](const ScoreText& marking) { return marking.track == track; });
 }
 
 Session factoryOrchestra()
@@ -289,7 +356,7 @@ std::string History::edit(const std::string& label, const std::function<void(Ses
     proposed.sortEvents();
     if (!proposed.contains(proposed.selection))
         proposed.selection = {};
-    if (proposed.selection != current.selection || proposed.selection.kind != SelectionKind::region)
+    if (proposed.selection.kind != SelectionKind::region)
         proposed.noteSelection.clear();
     else {
         const auto& notes = proposed.region(proposed.selection.id)->notes;
