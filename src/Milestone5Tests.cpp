@@ -57,10 +57,12 @@ void verifyStemInk()
     ScoreSystem system{engraving.barsBetween(0, 4 * quarter), staves, 92, 292, 4, 145, position, false, true,
                        [position](Tick tick) { return position(tick) + 8; }};
     Image ink(Image::RGB, 304 * scale, 148 * scale, true);
-    Graphics graphics(ink);
-    graphics.fillAll(Colours::white);
-    graphics.addTransform(AffineTransform::scale(scale));
-    engraving.drawSystem(graphics, system, track);
+    {
+        Graphics graphics(ink);
+        graphics.fillAll(Colours::white);
+        graphics.addTransform(AffineTransform::scale(scale));
+        engraving.drawSystem(graphics, system, track);
+    }
     const Image::BitmapData pixels(ink, Image::BitmapData::readOnly);
     const auto dark = [&](int x, int y) { return pixels.getPixelColour(x, y).getRed() < 160; };
     for (std::size_t i = 0; i < line.notes.size(); ++i) {

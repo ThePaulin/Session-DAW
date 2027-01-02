@@ -75,13 +75,16 @@ std::vector<ScoreHit> scoreHits(const ScoreEngraving& engraving, const ScorePage
 void verifyRestCaps(const ScoreEngraving& engraving, const ScorePage& page)
 {
     constexpr int zoom = 4;
-    Image image(Image::RGB, zoom * page.paper.x, zoom * page.paper.y, true);
-    Graphics graphics(image);
-    graphics.fillAll(Colours::white);
-    graphics.addTransform(AffineTransform::scale(zoom * page.scale));
-    for (const auto& system : page.systems)
-        engraving.drawSystem(graphics, system, page.part);
     const auto scale = zoom * page.scale;
+    Image image(Image::RGB, zoom * page.paper.x, zoom * page.paper.y, true);
+    {
+        Graphics graphics(image);
+        graphics.fillAll(Colours::white);
+        graphics.addTransform(AffineTransform::scale(scale));
+        for (const auto& system : page.systems)
+            engraving.drawSystem(graphics, system, page.part);
+    }
+    // Direct2D must finish drawing before BitmapData reads the rendered image.
     const Image::BitmapData pixels(image, Image::BitmapData::readOnly);
     for (const auto& system : page.systems) {
         for (const auto& bar : system.bars) {
