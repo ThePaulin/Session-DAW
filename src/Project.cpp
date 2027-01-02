@@ -21,7 +21,7 @@ using juce::Identifier;
 using juce::Result;
 using juce::String;
 using juce::var;
-constexpr int fileVersion = 5;
+constexpr int fileVersion = 6;
 constexpr int preferencesVersion = 3;
 
 var object(std::initializer_list<std::pair<Identifier, var>> fields)
@@ -231,6 +231,42 @@ MidiMember decodeMember(const Fields& member)
             static_cast<MidiFilter>(member.integer32("filter"))};
 }
 
+var encodePoint(StagePoint point)
+{
+    return object({{"x", point.x}, {"depth", point.depth}});
+}
+
+StagePoint decodePoint(const Fields& point) { return {point.decimal("x"), point.decimal("depth")}; }
+
+var encodeChannel(const MixChannel& channel)
+{
+    Array<var> effects;
+    for (const auto& effect : channel.effects)
+        effects.add(object({{"id", number(effect.id)}, {"name", asText(effect.name)},
+            {"descriptor", asText(effect.descriptor)}, {"path", asText(effect.path)},
+            {"state", asText(effect.state.text())}, {"bypass", static_cast<int>(effect.bypass)}}));
+    return object({{"level", channel.level}, {"balance", channel.balance},
+        {"mute", static_cast<int>(channel.mute)}, {"solo", static_cast<int>(channel.solo)}, {"effects", var(effects)}});
+}
+
+var encodeMix(const MixSettings& mix)
+{
+    Array<var> sections, microphones;
+    for (const auto& [name, channel] : mix.sections)
+        sections.add(object({{"name", asText(name)}, {"channel", encodeChannel(channel)}}));
+    for (auto point : mix.microphones)
+        microphones.add(encodePoint(point));
+    const auto& room = mix.acoustics;
+    return object({{"sections", var(sections)}, {"room", encodeChannel(mix.room)},
+        {"master", encodeChannel(mix.master)}, {"microphones", var(microphones)},
+        {"stageEnabled", static_cast<int>(mix.stageEnabled)},
+        {"acoustics", object({{"model", static_cast<int>(room.model)}, {"size", room.size},
+            {"decay", room.decay}, {"reflections", room.reflections}, {"wet", room.wet},
+            {"tonePath", asText(room.tonePath)}, {"toneLevel", room.toneLevel},
+            {"airLevel", room.airLevel}, {"playerLevel", room.playerLevel},
+            {"toneMuted", static_cast<int>(room.toneMuted)}, {"continuous", static_cast<int>(room.continuous)}})}});
+}
+
 var encode(const Session& session, DocumentKind kind)
 {
     Array<var> tracks, regions, events, resources, noteSelection, groups;
@@ -252,7 +288,8 @@ var encode(const Session& session, DocumentKind kind)
                            {"shortName", asText(track.shortName)}, {"section", asText(track.section)},
                            {"kind", static_cast<int>(track.kind)}, {"clef", asText(track.clef)},
                            {"transposition", track.transposition}, {"low", track.low}, {"high", track.high},
-                           {"patches", var(patches)},
+                           {"patches", var(patches)}, {"mix", encodeChannel(track.mix)}, {"roomSend", track.roomSend},
+                           {"stage", track.stage ? encodePoint(*track.stage) : var{}},
                            {"input", object({{"group", number(input.group)}, {"device", encodeMember(input.individual)},
                                {"armed", static_cast<int>(input.armed)}, {"monitor", static_cast<int>(input.monitor)},
                                {"articulation", static_cast<int>(input.articulation)},
@@ -298,6 +335,7 @@ var encode(const Session& session, DocumentKind kind)
                    {"events", var(events)}, {"resources", var(resources)}, {"playhead", number(session.playhead)},
                    {"midiGroups", var(groups)}, {"allocation", static_cast<int>(session.allocation)},
                    {"chordWindowMs", session.chordWindowMs}, {"score", encodeScore(session.score)},
+                   {"mix", encodeMix(session.mix)},
                    {"picture", picture}, {"playheadSeconds", session.playheadSeconds ? var(*session.playheadSeconds) : var{}},
                    {"selection", object({{"kind", static_cast<int>(session.selection.kind)},
                                          {"id", number(session.selection.id)}, {"notes", var(noteSelection)}})}});
@@ -310,6 +348,50 @@ std::string projectPath(String path, const File& file)
     return path.toStdString();
 }
 
+bool readSwitch(const Fields& fields, const Identifier& field)
+{
+    const auto value = fields.integer32(field);
+    if (value != 0 && value != 1)
+        throw std::runtime_error("Invalid mixer switch.");
+    return value != 0;
+}
+
+MixChannel decodeChannel(const Fields& fields, const File& file)
+{
+    MixChannel channel{fields.decimal("level"), fields.decimal("balance"),
+        readSwitch(fields, "mute"), readSwitch(fields, "solo")};
+    for (const auto& value : fields.array("effects")) {
+        const Fields effect(value);
+        channel.effects.push_back({effect.integer("id"), effect.text("descriptor"), effect.text("name"),
+            projectPath(effect.string("path"), file), effect.text("state"), readSwitch(effect, "bypass")});
+    }
+    return channel;
+}
+
+MixSettings decodeMix(const Fields& fields, const File& file)
+{
+    MixSettings mix;
+    mix.room = decodeChannel(fields.child("room"), file);
+    mix.master = decodeChannel(fields.child("master"), file);
+    mix.stageEnabled = readSwitch(fields, "stageEnabled");
+    for (const auto& value : fields.array("sections")) {
+        const Fields section(value);
+        if (!mix.sections.emplace(section.text("name"), decodeChannel(section.child("channel"), file)).second)
+            throw std::runtime_error("Duplicate section mixer channel.");
+    }
+    const auto& microphones = fields.array("microphones");
+    if (microphones.size() != static_cast<int>(mix.microphones.size()))
+        throw std::runtime_error("Invalid microphone layout.");
+    for (int index = 0; index < microphones.size(); ++index)
+        mix.microphones[static_cast<std::size_t>(index)] = decodePoint(Fields(microphones[index]));
+    const auto room = fields.child("acoustics");
+    mix.acoustics = {static_cast<RoomModel>(room.integer32("model")), room.decimal("size"), room.decimal("decay"),
+        room.decimal("reflections"), room.decimal("wet"), projectPath(room.string("tonePath"), file),
+        room.decimal("toneLevel"), room.decimal("airLevel"), room.decimal("playerLevel"),
+        readSwitch(room, "toneMuted"), readSwitch(room, "continuous")};
+    return mix;
+}
+
 Session decode(const var& json, const File& file, DocumentKind kind)
 {
     const Fields root(json);
@@ -320,6 +402,10 @@ Session decode(const var& json, const File& file, DocumentKind kind)
         throw std::runtime_error("This file uses an unsupported Session DAW version.");
 
     Session session;
+    if (version >= 6)
+        session.mix = decodeMix(root.child("mix"), file);
+    else
+        session.mix.stageEnabled = false;
     if (version >= 5)
         session.score = decodeScore(root.child("score"));
     if (version >= 4) {
@@ -367,6 +453,13 @@ Session decode(const var& json, const File& file, DocumentKind kind)
                                   fields.text("section"), static_cast<TrackKind>(fields.integer32("kind")),
                                   fields.text("clef"), fields.integer32("transposition"),
                                   fields.integer32("low"), fields.integer32("high")});
+        if (version >= 6) {
+            auto& track = session.tracks.back();
+            track.mix = decodeChannel(fields.child("mix"), file);
+            track.roomSend = fields.decimal("roomSend");
+            if (fields.has("stage"))
+                track.stage = decodePoint(fields.child("stage"));
+        }
         if (version >= 4) {
             const auto fieldsInput = fields.child("input");
             const int armed = fieldsInput.integer32("armed"), monitor = fieldsInput.integer32("monitor");

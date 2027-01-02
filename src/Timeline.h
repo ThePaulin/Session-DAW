@@ -20,7 +20,7 @@ juce::String positionLabel(const TimeMap& map, Tick tick);
 std::optional<Tick> parsePosition(const TimeMap& map, const juce::String& input);
 }
 
-class Timeline : public juce::Component, private juce::ScrollBar::Listener {
+class Timeline : public juce::Component, public juce::SettableTooltipClient, private juce::ScrollBar::Listener {
 public:
     enum class View { arrange, edit, score, space };
     struct MeasureLine { int x, number; };
@@ -44,9 +44,13 @@ public:
     int playheadX() const { return toX(playhead); }
     std::vector<MeasureLine> visibleMeasures(juce::Range<int> columns) const;
     void drawEditorGrid(juce::Graphics&, juce::Rectangle<int>) const;
+#if SESSION_DAW_TESTS
+    juce::Rectangle<int> trackMixButton(Id, bool solo) const;
+#endif
 
     std::function<void(Selection)> select;
     std::function<void(Id)> arm;
+    std::function<void(Id, bool solo)> toggleMix;
     std::function<void(Tick)> seek;
     std::function<void(Tick)> scrubPicture;
     std::function<void()> importPicture;
@@ -59,6 +63,7 @@ public:
     NoteEditor notes;
     ScoreLayout scorePage;
     ScorePalette scorePalette;
+    StageLayout stage;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -101,7 +106,6 @@ private:
     View view{View::arrange};
     juce::ScrollBar horizontal{false}, vertical{true};
     juce::TextButton globalTracks{"Global Tracks"};
-    StageLayout stage;
     juce::Viewport scoreViewport;
     std::optional<Drag> drag;
     bool scrubbing{}, pictureScrub{}, recording{};

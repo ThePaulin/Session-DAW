@@ -94,6 +94,108 @@ Tick beatLength(int denominator) { return quarter * 4 / denominator; }
 
 void Session::sortEvents() { std::ranges::sort(events, eventOrder); }
 
+const MixChannel* Session::channel(const MixTarget& target) const
+{
+    if (target.kind == MixKind::room)
+        return &mix.room;
+    if (target.kind == MixKind::master)
+        return &mix.master;
+    if (target.kind == MixKind::instrument) {
+        const auto* instrument = track(target.track);
+        return instrument ? &instrument->mix : nullptr;
+    }
+    const auto section = mix.sections.find(target.section);
+    static const MixChannel defaultChannel;
+    return section != mix.sections.end() ? &section->second : &defaultChannel;
+}
+
+MixChannel* Session::editChannel(const MixTarget& target)
+{
+    if (target.kind == MixKind::room)
+        return &mix.room;
+    if (target.kind == MixKind::master)
+        return &mix.master;
+    if (target.kind == MixKind::instrument) {
+        const auto instrument = std::ranges::find(tracks, target.track, &Track::id);
+        return instrument == tracks.end() ? nullptr : &instrument->mix;
+    }
+    if (target.kind == MixKind::section) {
+        if (!std::ranges::any_of(tracks, [&](const Track& item) { return item.section == target.section; }))
+            return nullptr;
+        return &mix.sections[target.section];
+    }
+    return nullptr;
+}
+
+StagePoint Session::stagePosition(Id id) const
+{
+    const auto* instrument = track(id);
+    if (!instrument)
+        return {};
+    if (instrument->stage)
+        return *instrument->stage;
+    StagePoint anchor{0.68, 0.55};
+    if (instrument->section == "Strings") anchor = {0, 0.27};
+    if (instrument->section == "Woodwinds") anchor = {0, 0.54};
+    if (instrument->section == "Brass") anchor = {0.20, 0.73};
+    if (instrument->section == "Percussion") anchor = {-0.18, 0.91};
+    if (instrument->section == "Keyboards / Harp") anchor = {-0.78, 0.64};
+    int index = 0, count = 0;
+    for (const auto& item : tracks)
+        if (item.section == instrument->section) {
+            if (item.id == id)
+                index = count;
+            ++count;
+        }
+    const auto span = instrument->section == "Strings" ? 1.26
+        : instrument->section == "Keyboards / Harp" ? 0.22 : 0.76;
+    const auto fraction = count > 1 ? double(index) / (count - 1) - 0.5 : 0.0;
+    return {std::clamp(anchor.x + span * fraction, -1.0, 1.0),
+            anchor.depth + std::abs(fraction) * (instrument->section == "Strings" ? 0.16 : -0.10)};
+}
+
+StagePoint Session::sectionPosition(std::string_view section) const
+{
+    StagePoint centre;
+    int count = 0;
+    for (const auto& item : tracks)
+        if (item.section == section) {
+            const auto position = stagePosition(item.id);
+            centre.x += position.x;
+            centre.depth += position.depth;
+            ++count;
+        }
+    return count ? StagePoint{centre.x / count, centre.depth / count} : centre;
+}
+
+StagePoint Session::sectionDestination(std::string_view section, StagePoint destination) const
+{
+    const auto centre = sectionPosition(section);
+    double minX = -1, maxX = 1, minDepth = 0, maxDepth = 1;
+    for (const auto& item : tracks)
+        if (item.section == section) {
+            const auto point = stagePosition(item.id);
+            minX = std::max(minX, centre.x - 1 - point.x);
+            maxX = std::min(maxX, centre.x + 1 - point.x);
+            minDepth = std::max(minDepth, centre.depth - point.depth);
+            maxDepth = std::min(maxDepth, centre.depth + 1 - point.depth);
+        }
+    return {std::clamp(destination.x, minX, maxX), std::clamp(destination.depth, minDepth, maxDepth)};
+}
+
+void Session::moveSection(std::string_view section, StagePoint destination)
+{
+    const auto centre = sectionPosition(section);
+    destination = sectionDestination(section, destination);
+    const StagePoint delta{destination.x - centre.x, destination.depth - centre.depth};
+    for (auto& item : tracks)
+        if (item.section == section) {
+            const auto point = stagePosition(item.id);
+            item.stage = StagePoint{std::clamp(point.x + delta.x, -1.0, 1.0),
+                                    std::clamp(point.depth + delta.depth, 0.0, 1.0)};
+        }
+}
+
 std::string Session::validate() const
 {
     if (picture)
@@ -103,6 +205,26 @@ std::string Session::validate() const
         return "The session ID counter is out of range.";
     std::set<Id> ids;
     auto unique = [&](Id id) { return id > 0 && id < nextId && ids.insert(id).second; };
+    auto between = [](double value, double low, double high) { return value >= low && value <= high; };
+    auto validPoint = [&](StagePoint point) {
+        return between(point.x, -1, 1) && between(point.depth, 0, 1);
+    };
+    auto validChannel = [&](const MixChannel& channel) {
+        return between(channel.level, -72, 12) && between(channel.balance, -1, 1)
+            && channel.effects.size() <= 16 && std::ranges::all_of(channel.effects, [&](const EffectSlot& effect) {
+                return unique(effect.id) && hasText(effect.name) && hasText(effect.descriptor) && hasText(effect.path);
+            });
+    };
+    const auto& room = mix.acoustics;
+    if (room.model < RoomModel::stage || room.model > RoomModel::external || !between(room.size, 5, 150)
+        || !between(room.decay, 0.1, 12) || !between(room.reflections, 0, 1) || !between(room.wet, 0, 1)
+        || !between(room.toneLevel, -72, 0) || !between(room.airLevel, -72, 0)
+        || !between(room.playerLevel, -72, 0) || !std::ranges::all_of(mix.microphones, validPoint)
+        || !validChannel(mix.room) || !validChannel(mix.master) || mix.room.solo || mix.master.solo)
+        return "The room or main mixer settings are out of range.";
+    for (const auto& [name, channel] : mix.sections)
+        if (!hasText(name) || !validChannel(channel))
+            return "A section mixer channel is invalid.";
     if (allocation < AllocationMode::direct || allocation > AllocationMode::full
         || chordWindowMs < 1 || chordWindowMs > 150)
         return "MIDI chord capture must be between 1 and 150 ms.";
@@ -121,6 +243,8 @@ std::string Session::validate() const
                 return "A MIDI input group has an invalid or duplicate device.";
     }
     for (const auto& item : tracks) {
+        if ((item.stage && !validPoint(*item.stage)) || !between(item.roomSend, 0, 2) || !validChannel(item.mix))
+            return "An instrument position or mixer channel is out of range.";
         if (!unique(item.id) || !hasText(item.name) || !hasText(item.section) || !hasText(item.clef)
             || item.kind < TrackKind::pitched || item.kind > TrackKind::staffOnly
             || item.transposition < -48 || item.transposition > 48
@@ -265,7 +389,8 @@ bool Session::sameContent(const Session& other) const
 {
     return tracks == other.tracks && regions == other.regions && events == other.events
         && resources == other.resources && picture == other.picture && midiGroups == other.midiGroups
-        && allocation == other.allocation && chordWindowMs == other.chordWindowMs && score == other.score;
+        && allocation == other.allocation && chordWindowMs == other.chordWindowMs && score == other.score
+        && mix == other.mix;
 }
 
 const ScoreFormat& ScoreSettings::format(Id part) const
@@ -337,6 +462,8 @@ Session orchestraTemplate(const Session& source)
     result.midiGroups = source.midiGroups;
     result.allocation = source.allocation;
     result.chordWindowMs = source.chordWindowMs;
+    result.mix = source.mix;
+    result.mix.acoustics.tonePath.clear();
     result.nextId = source.nextId;
     for (const auto& resource : source.resources)
         if (resource.kind != ResourceKind::media)

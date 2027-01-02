@@ -58,6 +58,10 @@ Scan plug-ins outside the main UI process where feasible and retain scan results
 
 Hand immutable processing plans or bounded commands to the audio thread. Keep disk I/O, allocation, plug-in loading, and blocking waits off the callback. Reconfigure routing and switch active plans at safe boundaries. Schedule independent processing branches across available cores only when it fits the audio deadline. Instrument and section channels feed the stage-adjusted mix, room return, and master. Effect inserts retain ordering, latency, bypass, and state. The room-tone layer has independent level and mute controls.
 
+Project version 6 stores instrument placement, family channels, room settings, microphones, and ordered VST3 slots. Earlier versions keep their neutral output until spatial placement is enabled. Mono and stereo inserts use the main audio buses. Post-instrument sends follow the family fader and branch before family inserts. The master receives the family buses, stereo room return, and occupied-room layer.
+
+Playback aligns instrument routes, family paths, the parallel room return, and the independent room-tone input using reported processing latency. Bypassed inserts retain an equally delayed dry signal. On start, locate, and a change in total processing latency, the device clock holds the cue through the compensation pre-roll. Picture continues to follow that clock. Loop note chase happens on the render timeline so the compensated output crosses the loop boundary in sync. Plug-in tails may carry through a loop or seek.
+
 ## Notation and printing
 
 Feed the same engraving model to Score, print preview, and the three print modes. Evaluate engines against transposed instruments, voices, beams and tuplets, explicit and multimeasure rests, articulations, annotations, rehearsal marks, timecode labels, and system and page breaks. Give Score and Edit incremental layout so an edit can regenerate the affected systems while the transport runs. Run sample conductor scores and parts past a film-music copyist or orchestrator before locking defaults.

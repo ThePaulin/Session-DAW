@@ -35,8 +35,8 @@ public:
     juce::FileSearchPath locations();
     juce::StringArray installedBundles();
     using ScanResult = std::function<void(std::vector<juce::PluginDescription>, juce::String error)>;
-    bool scan(const juce::File& bundle, ScanResult);
-    static int scanWorker(const juce::File& bundle, const juce::File& result);
+    bool scan(const juce::File& bundle, ScanResult, bool instrument = true);
+    static int scanWorker(const juce::File& bundle, const juce::File& result, bool instrument = true);
 
 private:
     struct Slot {
@@ -44,6 +44,7 @@ private:
         SlotInfo info{SlotStatus::disabled, {}};
         std::chrono::steady_clock::time_point used{};
         bool dormant{};
+        int latency{};
     };
 
     juce::VST3PluginFormat format;

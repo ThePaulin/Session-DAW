@@ -124,8 +124,9 @@ void DeviceClock::audioDeviceStopped() { active.store(false, std::memory_order_r
 void DeviceClock::audioDeviceIOCallbackWithContext(const float* const*, int, float* const* output,
                                                    int channels, int frames, const AudioIODeviceCallbackContext&)
 {
+    int elapsedFrames = frames;
     if (engine && rate > 0)
-        engine->render(output, channels, frames, rate);
+        elapsedFrames = engine->render(output, channels, frames, rate);
     else
         for (int channel = 0; channel < channels; ++channel)
             if (output[channel] != nullptr)
@@ -143,7 +144,7 @@ void DeviceClock::audioDeviceIOCallbackWithContext(const float* const*, int, flo
     }
 #endif
     if (rate > 0) {
-        samples += frames;
+        samples += elapsedFrames;
         elapsedNanos.store(baseNanos + std::llround(samples * 1.0e9 / rate), std::memory_order_relaxed);
     }
 }
@@ -456,8 +457,9 @@ Workspace::Workspace(File appData, bool useAudio)
     inspectorViewport.getVerticalScrollBar().setColour(ScrollBar::thumbColourId, ui::line.brighter(0.2f));
     inspectorButton.setToggleState(inspectorOpen, dontSendNotification);
     inspectorButton.onClick = [this] {
-        inspectorOpen = !inspectorOpen;
-        inspectorButton.setToggleState(inspectorOpen, dontSendNotification);
+        auto& open = view == Timeline::View::space ? spacePictureOpen : inspectorOpen;
+        open = !open;
+        inspectorButton.setToggleState(open, dontSendNotification);
         updateInspectorVisibility();
         resized();
         repaint();
@@ -466,6 +468,7 @@ Workspace::Workspace(File appData, bool useAudio)
     timeline.globalLayoutChanged = [this] { resized(); repaint(); };
     timeline.select = [this](Selection item) { chooseSelection(item); };
     timeline.arm = [this](Id track) { toggleArm(track); };
+    wireMix();
     timeline.notes.inputLabel = [this](const Track& track) { return midiInputLabel(track); };
     timeline.seek = [this](Tick tick) { seek(tick); };
     timeline.scrubPicture = [this](Tick tick) { scrubPicture(tick); };
@@ -551,6 +554,7 @@ Workspace::~Workspace()
     }
     if (clock.engine)
         devices.removeAudioCallback(&clock);
+    closeEffectEditor(false);
     closePatchEditor(false);
     slots.reset();
     inspectorViewport.setViewedComponent(nullptr, false);
@@ -654,23 +658,24 @@ void Workspace::resized()
     const int dockWidth = scoreView ? std::clamp(getWidth() / 6, 208, 224) : ui::inspectorWidth;
     const Rectangle<int> work(frame, top, getWidth() - 2 * frame, getHeight() - top - statusHeight - frame);
     timeline.setBounds(work);
-    timeline.setInspectorInset(inspectorOpen ? dockWidth + frame : 0);
-    if (inspectorOpen) {
-        auto inspectorArea = work.withTrimmedTop(timeline.globalHeight() + frame).withTrimmedBottom(frame)
-            .removeFromRight(dockWidth);
-        if (picturePreview.isVisible()) {
-            picturePreview.setBounds(inspectorArea.removeFromTop(scoreView ? dockWidth * 9 / 16 : 148));
-            auto controls = inspectorArea.removeFromTop(29).reduced(0, 2);
-            place(frameBack, controls, 28);
-            place(frameForward, controls, 28);
-            sourceCode.setBounds(controls.removeFromRight(91));
-            pictureScrubber.setBounds(controls.reduced(4, 0));
-            inspectorArea.removeFromTop(5);
-        }
-        inspectorViewport.setBounds(inspectorArea);
-        if (inspector)
-            inspector->layout(inspectorViewport.getWidth() - 10);
+    const bool pictureSelected = session().selection.kind == SelectionKind::picture;
+    const bool dockOpen = view == Timeline::View::space
+        ? spacePictureOpen && (session().picture || pictureSelected) : inspectorOpen;
+    timeline.setInspectorInset(dockOpen ? dockWidth + frame : 0);
+    auto inspectorArea = work.withTrimmedTop(timeline.globalHeight() + frame).withTrimmedBottom(frame)
+        .removeFromRight(dockWidth);
+    if (picturePreview.isVisible()) {
+        picturePreview.setBounds(inspectorArea.removeFromTop(scoreView ? dockWidth * 9 / 16 : 148));
+        auto controls = inspectorArea.removeFromTop(29).reduced(0, 2);
+        place(frameBack, controls, 28);
+        place(frameForward, controls, 28);
+        sourceCode.setBounds(controls.removeFromRight(91));
+        pictureScrubber.setBounds(controls.reduced(4, 0));
+        inspectorArea.removeFromTop(5);
     }
+    inspectorViewport.setBounds(inspectorArea);
+    if (inspector)
+        inspector->layout(inspectorViewport.getWidth() - 10);
     auto statusArea = Rectangle<int>(frame, getHeight() - statusHeight, getWidth() - frame * 2, statusHeight);
     clockLabel.setBounds(statusArea.removeFromRight(220));
     statusLabel.setBounds(statusArea);
@@ -704,8 +709,10 @@ void Workspace::timerCallback()
     }
     if (wrapped || reading.wallSeconds >= nextLookahead)
         primePlayback(tick, transport.isPlaying(), wrapped);
-    if (instruments.service()) {
-        playback.prepare(session(), timing, instruments.voices(), audioSetup);
+    const bool instrumentsChanged = instruments.service();
+    const bool effectsChanged = effects.service();
+    if (instrumentsChanged || effectsChanged) {
+        preparePlayback();
         replayMonitor();
     }
     if (startDeadline != 0.0
@@ -716,6 +723,8 @@ void Workspace::timerCallback()
         slots->refresh();
     if (view == Timeline::View::edit)
         timeline.notes.repaint();
+    if (view == Timeline::View::space)
+        timeline.stage.updateAudioReadouts();
     if (tick == endOfTimeline && transport.isPlaying()) {
         finishRecord();
         transport.pause(reading);
@@ -856,6 +865,8 @@ void Workspace::changeView(Timeline::View selected)
     for (std::size_t index = 0; index < tabs.size(); ++index)
         tabs[index].setToggleState(index == static_cast<std::size_t>(view), dontSendNotification);
     timeline.setView(view);
+    inspectorButton.setButtonText(view == Timeline::View::space ? "Picture" : "Inspector");
+    inspectorButton.setToggleState(view == Timeline::View::space ? spacePictureOpen : inspectorOpen, dontSendNotification);
     addTrackButton.setVisible(view == Timeline::View::arrange);
     addRegionButton.setVisible(view == Timeline::View::arrange);
     for (auto* button : {&noteButton, &articulationButton})
@@ -900,10 +911,13 @@ void Workspace::refresh()
 
 void Workspace::updateInspectorVisibility()
 {
-    inspectorViewport.setVisible(inspectorOpen);
+    const bool inSpace = view == Timeline::View::space;
     const bool hasPicture = session().picture.has_value();
-    const bool showPreview = inspectorOpen && (session().selection.kind == SelectionKind::picture
-                                               || (hasPicture && view != Timeline::View::score));
+    const bool canShowPicture = hasPicture || session().selection.kind == SelectionKind::picture;
+    inspectorButton.setEnabled(!inSpace || canShowPicture);
+    inspectorViewport.setVisible(inSpace ? spacePictureOpen && canShowPicture : inspectorOpen);
+    const bool showPreview = inSpace ? spacePictureOpen && canShowPicture
+        : inspectorOpen && (session().selection.kind == SelectionKind::picture || (hasPicture && view != Timeline::View::score));
     for (auto* component : std::array<Component*, 5>{&picturePreview, &pictureScrubber, &frameBack, &frameForward, &sourceCode}) {
         component->setVisible(showPreview);
         component->setEnabled(hasPicture);
@@ -912,6 +926,11 @@ void Workspace::updateInspectorVisibility()
 
 void Workspace::chooseSelection(Selection item)
 {
+    const bool revealPicture = view == Timeline::View::space && item.kind == SelectionKind::picture && !spacePictureOpen;
+    if (revealPicture) {
+        spacePictureOpen = true;
+        inspectorButton.setToggleState(true, dontSendNotification);
+    }
     const bool hadScoreFocus = editScoreLayout || selectedScoreItem.has_value();
     editScoreLayout = false;
     selectedScoreItem.reset();
@@ -920,7 +939,7 @@ void Workspace::chooseSelection(Selection item)
         if (session().selection == item)
             buildInspector();
     }
-    if (session().selection == item)
+    if (session().selection == item && !revealPicture)
         return;
     history.select(item);
     refresh();
@@ -937,12 +956,17 @@ void Workspace::chooseNotes(std::vector<Id> ids)
 
 void Workspace::synchroniseAudio()
 {
-    audioSetup = clock.setup();
+    const auto next = clock.setup();
+    if (audioSetup != next)
+        closeEffectEditor(true);
+    audioSetup = next;
     instruments.synchronise(session(), audioSetup);
+    effects.synchronise(session(), audioSetup);
+    refreshRoomTone();
     updateMonitorPlan();
     if (patchEditor && !instruments.voices().contains(patchEditor->route))
         closePatchEditor(false);
-    playback.prepare(session(), timing, instruments.voices(), audioSetup);
+    preparePlayback();
     replayMonitor();
     nextLookahead = 0;
     if (slots)
@@ -1050,9 +1074,16 @@ void Workspace::replace(Session incoming, File file, String name)
     if (syncWindow)
         syncWindow->exitModalState(0);
     closePatchEditor(false);
+    closeEffectEditor(false);
     if (slots)
         slots->setVisible(false);
     instruments.reset();
+    effects.reset();
+    roomTonePath.clear();
+    roomToneError.clear();
+    roomTone.reset();
+    playback.newMixerCue();
+    timeline.stage.reset();
     startDeadline = 0.0;
     transport.pause(clock.read());
     history.replace(std::move(incoming));
@@ -1073,6 +1104,7 @@ bool Workspace::saveProject(const File& file)
 {
     finishRecord();
     closePatchEditor(true);
+    closeEffectEditor(true);
     const auto result = writeDocument(file, snapshot(), DocumentKind::project);
     report(result, "Saved " + file.getFileName());
     if (result.failed())
@@ -1322,6 +1354,8 @@ void Workspace::duplicateTrack(Id id)
             return;
         auto copy = *existing;
         copy.id = cue.allocateId();
+        for (auto& effect : copy.mix.effects)
+            effect.id = cue.allocateId();
         copy.name += " Copy";
         cue.tracks.insert(std::next(existing), copy);
         const auto resources = cue.resources;
@@ -1592,6 +1626,7 @@ void Workspace::protectEdits(Action proceed)
 {
     finishRecord();
     closePatchEditor(true);
+    closeEffectEditor(true);
     if (saved.sameContent(session())) {
         proceed();
         return;
@@ -1715,6 +1750,7 @@ void Workspace::showTemplates()
 void Workspace::saveTemplate()
 {
     closePatchEditor(true);
+    closeEffectEditor(true);
     if (const auto result = templates.folder().createDirectory(); result.failed()) {
         report(result, {});
         return;
@@ -2204,7 +2240,7 @@ void Workspace::showSlots(Id trackId)
             if (patchEditor && patchEditor->route == route)
                 closePatchEditor(true);
             instruments.deactivate(route);
-            playback.prepare(session(), timing, instruments.voices(), audioSetup);
+            preparePlayback();
             slots->refresh();
         };
         slots->openEditor = [this](Route route) { openPatchEditor(route); };

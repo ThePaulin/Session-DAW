@@ -201,6 +201,11 @@ bool InstrumentHost::prime(const Session& session, const TimeMap& timing, Tick p
 
 bool InstrumentHost::service()
 {
+    for (const auto& [route, voice] : loaded) {
+        auto& slot = slots.at(route);
+        const auto latency = voice->latency();
+        changed |= std::exchange(slot.latency, latency) != latency;
+    }
     if (!queue.empty()) {
         const auto route = queue.front();
         queue.pop_front();
@@ -230,6 +235,7 @@ bool InstrumentHost::service()
                 if (voice->outputs == 0 || !voice->plugin->acceptsMidi()) {
                     fail("This instrument needs a main audio output and a MIDI input.");
                 } else {
+                    slot.latency = voice->latency();
                     loaded[route] = std::move(voice);
                     slot.info = {SlotStatus::ready, {}};
                     changed = true;
@@ -266,19 +272,20 @@ StringArray InstrumentHost::installedBundles()
     return files;
 }
 
-bool InstrumentHost::scan(const File& bundle, ScanResult result)
+bool InstrumentHost::scan(const File& bundle, ScanResult result, bool instrument)
 {
     if (scanning.exchange(true))
         return false;
     if (scanner.joinable())
         scanner.join();
-    scanner = std::thread([this, bundle, result = std::move(result)] {
+    scanner = std::thread([this, bundle, result = std::move(result), instrument] {
         const TemporaryFile report(".xml");
         const auto executable = File::getSpecialLocation(File::currentExecutableFile).getFullPathName();
         ChildProcess worker;
         std::vector<PluginDescription> instruments;
         String error;
-        if (!worker.start({executable, "--scan-vst3", bundle.getFullPathName(), report.getFile().getFullPathName()}, 0)) {
+        if (!worker.start({executable, instrument ? "--scan-vst3" : "--scan-vst3-effects",
+                           bundle.getFullPathName(), report.getFile().getFullPathName()}, 0)) {
             error = "Could not start the VST3 scanner.";
         } else {
             const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(30);
@@ -294,7 +301,8 @@ bool InstrumentHost::scan(const File& bundle, ScanResult result)
                         instruments.push_back(std::move(description));
                 }
                 if (instruments.empty())
-                    error = "This bundle does not expose a VST3 instrument.";
+                    error = instrument ? "This bundle does not expose a VST3 instrument."
+                                       : "This bundle does not expose a VST3 effect.";
             } else {
                 error = "The scanner could not read this VST3 bundle.";
             }
@@ -308,14 +316,14 @@ bool InstrumentHost::scan(const File& bundle, ScanResult result)
     return true;
 }
 
-int InstrumentHost::scanWorker(const File& bundle, const File& result)
+int InstrumentHost::scanWorker(const File& bundle, const File& result, bool instrument)
 {
     VST3PluginFormat scanner;
     OwnedArray<PluginDescription> descriptions;
     scanner.findAllTypesForFile(descriptions, bundle.getFullPathName());
     XmlElement report("INSTRUMENTS");
     for (const auto* description : descriptions)
-        if (description->isInstrument)
+        if (description->isInstrument == instrument)
             report.addChildElement(description->createXml().release());
     return report.writeTo(result) ? 0 : 1;
 }

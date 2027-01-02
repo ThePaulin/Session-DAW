@@ -1,4 +1,5 @@
 #include "Playback.h"
+#include "MixAudio.h"
 
 #include <algorithm>
 #include <array>
@@ -147,6 +148,7 @@ struct LaneRender {
     std::shared_ptr<const Score> score;
     juce::MidiBuffer midi;
     std::size_t next{};
+    std::size_t mixInput{};
     int monitorTail{};
     bool running{}, rebuild{true}, retryFlush{}, liveInitialized{};
     ChaseState sent{127, 0};
@@ -292,7 +294,7 @@ struct LaneRender {
         running = true;
     }
 
-    void process(float* const* out, int channels, int frames)
+    void process(MixRender* mix, int frames)
     {
         voice->audio.setSize(voice->audio.getNumChannels(), frames, false, false, true);
         voice->audio.clear();
@@ -304,14 +306,13 @@ struct LaneRender {
                     sent.apply({event.data[0], event.data[1], event.data[2]}, score->defaults);
             voice->plugin->processBlock(voice->audio, midi);
             retryFlush = false;
-            if (voice->outputs > 0)
-                for (int channel = 0; channel < channels; ++channel)
-                    if (out != nullptr && out[channel] != nullptr)
-                        juce::FloatVectorOperations::addWithMultiply(out[channel],
-                            voice->audio.getReadPointer(std::min(channel, voice->outputs - 1)), 0.5f, frames);
+            if (mix && voice->outputs > 0)
+                mix->sum(mixInput, voice->audio, voice->outputs, frames);
         } else {
             retryFlush = true;
             running = false;
+            if (mix)
+                mix->silence(mixInput, frames);
         }
         midi.clear();
     }
@@ -322,6 +323,7 @@ struct LaneRender {
 struct Playback::Plan {
     AudioSetup setup;
     std::vector<LaneRender> routes;
+    std::shared_ptr<MixRender> mix;
     Plan* retiredNext{};
 };
 
@@ -333,10 +335,22 @@ PluginVoice::PluginVoice(std::unique_ptr<juce::AudioPluginInstance> instance, Au
     outputs = plugin->getMainBusNumOutputChannels();
     audio.setSize(std::max({1, plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels()}), setup.block);
     plugin->setRateAndBufferSizeDetails(setup.rate, setup.block);
+    plugin->addListener(this);
     plugin->prepareToPlay(setup.rate, setup.block);
+    latencySamples.store(plugin->getLatencySamples());
 }
 
-PluginVoice::~PluginVoice() { plugin->releaseResources(); }
+PluginVoice::~PluginVoice()
+{
+    plugin->removeListener(this);
+    plugin->releaseResources();
+}
+
+void PluginVoice::audioProcessorChanged(juce::AudioProcessor* processor, const ChangeDetails& changed)
+{
+    if (changed.latencyChanged)
+        latencySamples.store(processor->getLatencySamples(), std::memory_order_relaxed);
+}
 
 Playback::Playback() = default;
 
@@ -357,11 +371,14 @@ void Playback::collect()
     }
 }
 
-void Playback::prepare(const Session& session, const TimeMap& timing, const Voices& voices, AudioSetup setup)
+void Playback::prepare(const Session& session, const TimeMap& timing, const Voices& voices, AudioSetup setup,
+                       const EffectHost* effects, std::shared_ptr<const RoomTone> tone)
 {
     collect();
     auto plan = std::make_unique<Plan>();
     plan->setup = setup;
+    plan->mix = std::make_shared<MixRender>(session, voices, effects, std::move(tone), setup,
+                                           reference ? reference->mix.get() : nullptr);
     for (const auto& [route, voice] : voices) {
         const auto* track = session.track(route.track);
         const auto* patch = track ? patchFor(*track, route.articulation) : nullptr;
@@ -379,15 +396,26 @@ void Playback::prepare(const Session& session, const TimeMap& timing, const Voic
         if (!score)
             score = std::make_shared<Score>(std::move(compiled));
         auto& lane = plan->routes.emplace_back(route, voice, std::move(score));
+        lane.mixInput = plan->mix->input(route);
         lane.live.controls.fill(-1);
         lane.midi.ensureSize(lane.score->midiBytes + liveCapacity * 16);
     }
     reference = std::make_unique<Plan>();
     reference->setup = setup;
+    reference->mix = plan->mix;
     for (const auto& lane : plan->routes)
         reference->routes.emplace_back(lane.key, nullptr, lane.score);
     delete pending.exchange(plan.release());
 }
+
+void Playback::newMixerCue() { reference.reset(); }
+
+StereoPeak Playback::peak(const MixTarget& target) const
+{
+    return reference ? reference->mix->peak(target) : StereoPeak{};
+}
+
+int Playback::latency() const { return reference ? reference->mix->latency() : 0; }
 
 void Playback::setTransport(double position, bool newPlaying, TimeLoop newLoop)
 {
@@ -412,8 +440,9 @@ bool Playback::monitor(const MidiDelivery& event)
 
 void Playback::resetMonitor() { flushThrough.store(liveSerial); }
 
-void Playback::render(float* const* output, int channels, int frames, double rate) noexcept
+int Playback::render(float* const* output, int channels, int frames, double rate) noexcept
 {
+    const juce::ScopedNoDenormals noDenormals;
     for (int channel = 0; channel < channels; ++channel)
         if (output[channel] != nullptr)
             juce::FloatVectorOperations::clear(output[channel], frames);
@@ -422,7 +451,7 @@ void Playback::render(float* const* output, int channels, int frames, double rat
     bool locate = rate != renderRate;
     if (locate) {
         renderRate = rate;
-        cursor = std::llround(seconds * rate);
+        cursor = audibleCursor = std::llround(seconds * rate);
     }
     if (sequence != appliedChange && sequence % 2 == 0) {
         const auto position = requestedSeconds.load();
@@ -430,7 +459,7 @@ void Playback::render(float* const* output, int channels, int frames, double rat
         const TimeLoop bounds{requestedLoopIn.load(), requestedLoopOut.load()};
         if (change.load() == sequence) {
             seconds = position;
-            cursor = std::llround(seconds * rate);
+            cursor = audibleCursor = std::llround(seconds * rate);
             playing = shouldPlay;
             loop = bounds;
             appliedChange = sequence;
@@ -444,6 +473,7 @@ void Playback::render(float* const* output, int channels, int frames, double rat
     const auto discard = flushThrough.load();
     const bool resetLive = discard != flushedThrough;
     if (auto* next = pending.exchange(nullptr)) {
+        const auto changedLatency = active == nullptr || active->mix->latency() != next->mix->latency();
         if (active != nullptr) {
             for (auto& old : active->routes) {
                 const auto incoming = std::ranges::lower_bound(next->routes, old.key, {}, &LaneRender::key);
@@ -465,7 +495,7 @@ void Playback::render(float* const* output, int channels, int frames, double rat
                     }
                 } else if (old.running || old.retryFlush || old.hasLiveNotes()) {
                     old.silence();
-                    old.process(nullptr, 0, std::min(frames, active->setup.block));
+                    old.process(nullptr, std::min(frames, active->setup.block));
                 }
             }
             auto* head = retired.load();
@@ -474,19 +504,28 @@ void Playback::render(float* const* output, int channels, int frames, double rat
             } while (!retired.compare_exchange_weak(head, active));
         }
         active = next;
+        if (playing && changedLatency) {
+            locate = true;
+            cursor = audibleCursor;
+        }
     }
 
     if (active == nullptr || active->setup.rate != rate) {
         if (playing) {
             seconds = loop.wrap(seconds + frames / rate);
-            cursor = std::llround(seconds * rate);
+            cursor = audibleCursor = std::llround(seconds * rate);
         }
-        return;
+        return frames;
     }
     flushedThrough = discard;
+    if (locate) {
+        active->mix->locate();
+        warmup = playing ? active->mix->latency() : 0;
+    }
 
     const auto loopIn = std::llround(loop.in * rate);
     const auto loopOut = std::llround(loop.out * rate);
+    int held = 0;
     for (int offset = 0; offset < frames;) {
         int count = std::min(active->setup.block, frames - offset);
         if (playing && loopOut > loopIn) {
@@ -509,7 +548,7 @@ void Playback::render(float* const* output, int channels, int frames, double rat
                     // VST3 groups controllers by parameter. Flush before chasing
                     // so a pedal release reaches the instrument on its own.
                     lane.silence();
-                    lane.process(nullptr, 0, 1);
+                    lane.process(nullptr, 1);
                 }
                 lane.sequenced.fill(0);
                 lane.sequencedPedals.fill(0);
@@ -534,6 +573,7 @@ void Playback::render(float* const* output, int channels, int frames, double rat
                 if (lane != active->routes.end() && lane->key == item.route)
                     lane->applyLive(item.type, item.key, item.value);
             });
+        active->mix->begin(count);
         for (auto& lane : active->routes) {
             if (playing)
                 while (lane.next < lane.score->events.size() && lane.score->events[lane.next].frame < cursor + count) {
@@ -545,19 +585,28 @@ void Playback::render(float* const* output, int channels, int frames, double rat
                     lane.monitorTail = static_cast<int>(rate * 4);
                 else
                     lane.monitorTail -= count;
-                lane.process(outputs.data(), usedChannels, count);
-            }
+                lane.process(active->mix.get(), count);
+            } else
+                active->mix->silence(lane.mixInput, count);
         }
-        for (auto* channel : outputs)
-            if (channel != nullptr)
-                juce::FloatVectorOperations::clip(channel, channel, -1.0f, 1.0f, count);
+        active->mix->finish(outputs.data(), usedChannels, count, playing);
         if (playing) {
+            const auto settling = std::min(warmup, count);
+            for (int channel = 0; channel < usedChannels; ++channel)
+                if (outputs[channel] && settling)
+                    juce::FloatVectorOperations::clear(outputs[channel], settling);
+            warmup -= settling;
+            held += settling;
             cursor += count;
-            seconds = cursor / rate;
+            audibleCursor += count - settling;
+            if (loopOut > loopIn && audibleCursor >= loopOut)
+                audibleCursor = loopIn + (audibleCursor - loopOut) % (loopOut - loopIn);
+            seconds = audibleCursor / rate;
         }
         locate = false;
         offset += count;
     }
+    return frames - held;
 }
 
 } // namespace daw

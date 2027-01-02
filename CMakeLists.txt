@@ -24,7 +24,7 @@ target_sources(session_daw PRIVATE src/main.cpp src/Project.cpp src/Workspace.cp
     src/NoteEditor.cpp src/Playback.cpp src/Instruments.cpp src/SlotEditor.cpp
     src/PictureMedia.cpp src/SyncEditor.cpp src/WorkspacePicture.cpp src/WorkspaceViews.cpp
     src/MidiInput.cpp src/WorkspaceMidi.cpp src/ScoreEngraving.cpp src/ScoreView.cpp
-    src/ScorePrint.cpp src/WorkspaceScore.cpp)
+    src/ScorePrint.cpp src/WorkspaceScore.cpp src/MixAudio.cpp src/WorkspaceMix.cpp)
 target_compile_definitions(session_daw PRIVATE
     SESSION_DAW_VERSION="${PROJECT_VERSION}"
     JUCE_WEB_BROWSER=0
@@ -34,7 +34,8 @@ target_compile_definitions(session_daw PRIVATE
     JUCE_DIRECTSOUND=0
     JUCE_ASIO=0
 )
-target_link_libraries(session_daw PRIVATE session_model session_score_font juce::juce_audio_devices juce::juce_audio_processors)
+target_link_libraries(session_daw PRIVATE session_model session_score_font juce::juce_audio_devices
+    juce::juce_audio_processors juce::juce_audio_formats)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -63,7 +64,7 @@ include(CTest)
 if(BUILD_TESTING)
     target_sources(session_daw PRIVATE src/MilestoneTests.cpp src/Milestone2Tests.cpp
         src/Milestone3Tests.cpp src/Milestone4Tests.cpp src/Milestone5Tests.cpp src/ScoreProofTests.cpp
-        src/ScoringCueProof.cpp)
+        src/ScoringCueProof.cpp src/Milestone6Tests.cpp)
     target_compile_definitions(session_daw PRIVATE SESSION_DAW_TESTS=1 JUCE_MODAL_LOOPS_PERMITTED=1)
     if(WIN32)
         target_link_libraries(session_daw PRIVATE psapi)

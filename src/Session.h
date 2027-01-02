@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -71,6 +72,60 @@ struct Patch {
     bool operator==(const Patch&) const = default;
 };
 
+struct StagePoint {
+    double x{}, depth{};
+    bool operator==(const StagePoint&) const = default;
+};
+
+struct EffectSlot {
+    Id id{};
+    std::string descriptor, name, path;
+    PatchState state;
+    bool bypass{};
+    bool operator==(const EffectSlot&) const = default;
+};
+
+struct MixChannel {
+    double level{}, balance{};
+    bool mute{}, solo{};
+    std::vector<EffectSlot> effects;
+    bool operator==(const MixChannel&) const = default;
+};
+
+enum class MixKind { instrument, section, room, master };
+struct MixTarget {
+    MixKind kind{MixKind::master};
+    Id track{};
+    std::string section;
+    auto operator<=>(const MixTarget&) const = default;
+};
+
+enum class RoomModel { stage, hall, studio, external };
+struct RoomMix {
+    RoomModel model{};
+    double size{75}, decay{2.2}, reflections{0.28}, wet{};
+    std::string tonePath;
+    double toneLevel{-48}, airLevel{-72}, playerLevel{-72};
+    bool toneMuted{}, continuous{};
+    bool operator==(const RoomMix&) const = default;
+};
+
+inline constexpr std::array<std::string_view, 5> microphoneNames{
+    "Decca L", "Decca C", "Decca R", "Spot", "Surround"
+};
+
+struct MixSettings {
+    std::map<std::string, MixChannel> sections;
+    MixChannel room, master;
+    RoomMix acoustics;
+    bool stageEnabled{};
+    std::array<StagePoint, microphoneNames.size()> microphones{
+        StagePoint{-0.15, 0.06}, StagePoint{0, 0.04}, StagePoint{0.15, 0.06},
+        StagePoint{-0.58, 0.32}, StagePoint{0.67, 0.82}
+    };
+    bool operator==(const MixSettings&) const = default;
+};
+
 enum class MidiFilter { all, notes, controllers };
 enum class AllocationMode { direct, perVoice, full };
 
@@ -110,6 +165,9 @@ struct Track {
     int transposition{}, low{0}, high{127};
     std::vector<Patch> patches;
     TrackInput input;
+    std::optional<StagePoint> stage;
+    double roomSend{1.0};
+    MixChannel mix;
     bool operator==(const Track&) const = default;
 };
 
@@ -227,6 +285,7 @@ struct Session {
     AllocationMode allocation{};
     int chordWindowMs{20};
     ScoreSettings score;
+    MixSettings mix;
 
     Id allocateId() { return nextId++; }
     const Track* track(Id id) const;
@@ -238,6 +297,12 @@ struct Session {
     std::string validate() const;
     void sortEvents();
     bool sameContent(const Session& other) const;
+    const MixChannel* channel(const MixTarget&) const;
+    MixChannel* editChannel(const MixTarget&);
+    StagePoint stagePosition(Id) const;
+    StagePoint sectionPosition(std::string_view) const;
+    StagePoint sectionDestination(std::string_view, StagePoint) const;
+    void moveSection(std::string_view, StagePoint destination);
     bool operator==(const Session&) const = default;
 };
 

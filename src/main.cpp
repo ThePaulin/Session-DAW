@@ -10,6 +10,8 @@ int runMilestone3Tests(const juce::File& clips, const juce::File& instrument, co
                        bool requireSeekBudget);
 int runMilestone4Tests(const juce::File& fixture, const juce::File& artifacts, bool nativeMidi);
 int runMilestone5Tests(const juce::File& artifacts, bool nativePrint);
+int runMilestone6Tests(const juce::File& fixture, const juce::File& gain, const juce::File& artifacts,
+                       const juce::File& picture, const juce::File& reverb, const juce::File& additionalEffect);
 int runScoringCueProof(const juce::File& artifacts, bool nativePrint);
 #endif
 
@@ -23,8 +25,9 @@ public:
     void initialise(const juce::String&) override
     {
         const auto args = getCommandLineParameterArray();
-        if (args.size() == 3 && args[0] == "--scan-vst3") {
-            setApplicationReturnValue(daw::InstrumentHost::scanWorker(juce::File(args[1]), juce::File(args[2])));
+        if (args.size() == 3 && (args[0] == "--scan-vst3" || args[0] == "--scan-vst3-effects")) {
+            setApplicationReturnValue(daw::InstrumentHost::scanWorker(juce::File(args[1]), juce::File(args[2]),
+                                                                       args[0] == "--scan-vst3"));
             quit();
             return;
         }
@@ -60,6 +63,19 @@ public:
         }
         if (args.contains("--verify-milestone-5")) {
             setApplicationReturnValue(runMilestone5Tests(artifacts, args.contains("--native-print")));
+            quit();
+            return;
+        }
+        if (const auto test = args.indexOf("--verify-milestone-6"); test >= 0 && test + 2 < args.size()) {
+            const auto path = [&](int i) {
+                return i >= 0 && i < args.size() ? juce::File::getCurrentWorkingDirectory().getChildFile(args[i]) : juce::File{};
+            };
+            const auto option = [&](const char* name) {
+                const auto i = args.indexOf(name);
+                return i >= 0 ? path(i + 1) : juce::File{};
+            };
+            setApplicationReturnValue(runMilestone6Tests(path(test + 1), path(test + 2), artifacts,
+                option("--picture"), option("--reverb"), option("--additional-effect")));
             quit();
             return;
         }

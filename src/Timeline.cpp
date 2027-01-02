@@ -82,11 +82,12 @@ constexpr int sectionHeight = 20;
 constexpr int trackHeight = 28;
 constexpr int armX = headerWidth - 92;
 Rectangle<int> armBounds(int y) { return {armX, y + 5, 18, 18}; }
+Rectangle<int> mixBounds(int y, bool solo) { return {armX - (solo ? 20 : 40), y + 5, 18, 18}; }
 constexpr std::array lanes{Lane::marker, Lane::tempo, Lane::meter, Lane::key};
 }
 
 Timeline::Timeline(const Session& document, const TimeMap& map)
-    : notes(*this, document, map), scorePage(document, map, *this), session(document), timing(map), stage(document)
+    : notes(*this, document, map), scorePage(document, map, *this), stage(document), session(document), timing(map)
 {
     addChildComponent(notes);
     addChildComponent(stage);
@@ -135,7 +136,7 @@ void Timeline::refresh()
     notes.refresh();
     scorePage.rebuild();
     scorePage.refresh(gridBounds().getRight(), scoreViewport.getHeight(), scorePalette.getWidth());
-    stage.repaint();
+    stage.refresh();
     repaint();
 }
 
@@ -457,7 +458,7 @@ void Timeline::paintArrange(Graphics& g) const
             g.setColour(shade);
             g.fillRect(0, y + 1, 3, row.height - 2);
             const auto* patch = patchFor(*track, Articulation::sustain);
-            const int labelWidth = armX - 21;
+            const int labelWidth = armX - 56;
             g.setFont(ui::font(11.5f, selected));
             g.setColour(ui::ink);
             g.drawFittedText(asText(track->name), 15, y, labelWidth, row.height, Justification::centredLeft, 1);
@@ -470,6 +471,17 @@ void Timeline::paintArrange(Graphics& g) const
             g.setColour(armed ? ui::ink : track->kind == TrackKind::staffOnly ? ui::disabled : ui::muted);
             g.setFont(ui::font(10, true));
             g.drawText("R", button.toNearestInt(), Justification::centred);
+            for (const bool solo : {false, true}) {
+                const auto mixButton = mixBounds(y, solo).toFloat();
+                const bool on = solo ? track->mix.solo : track->mix.mute;
+                const auto accent = solo ? ui::amber : ui::accent;
+                g.setColour(on ? accent.withAlpha(0.27f) : ui::control);
+                g.fillRoundedRectangle(mixButton, ui::controlRadius);
+                g.setColour(on ? accent : ui::line);
+                g.drawRoundedRectangle(mixButton.reduced(0.5f), ui::controlRadius, 1);
+                g.setColour(on ? ui::ink : ui::muted);
+                g.drawText(solo ? "S" : "M", mixButton.toNearestInt(), Justification::centred);
+            }
             if (patch) {
                 const Rectangle<float> badge(headerWidth - 68.0f, y + 6.0f, 62.0f, row.height - 12.0f);
                 g.setColour(ui::control);
@@ -780,6 +792,11 @@ void Timeline::mouseDown(const MouseEvent& e)
         arm(row->track);
         return;
     }
+    for (const bool solo : {false, true})
+        if (mixBounds(y, solo).contains(e.getPosition()) && toggleMix) {
+            toggleMix(row->track, solo);
+            return;
+        }
     if (const auto* item = regionAt(e.getPosition())) {
         if (e.getNumberOfClicks() > 1 && openRegion) {
             openRegion(item->id);
@@ -860,14 +877,35 @@ void Timeline::mouseUp(const MouseEvent&)
 void Timeline::mouseMove(const MouseEvent& e)
 {
     auto cursor = MouseCursor::NormalCursor;
+    String tooltip;
+    if (const auto* row = rowAt(e.y); row && row->track && e.x < headerWidth) {
+        const auto y = globalHeight() + row->top - roundToInt(vertical.getCurrentRangeStart());
+        if (mixBounds(y, false).contains(e.getPosition()))
+            tooltip = "Mute " + asText(session.track(row->track)->name);
+        else if (mixBounds(y, true).contains(e.getPosition()))
+            tooltip = "Solo " + asText(session.track(row->track)->name);
+        if (tooltip.isNotEmpty())
+            cursor = MouseCursor::PointingHandCursor;
+    }
     if (const auto* item = regionAt(e.getPosition())) {
         const auto left = toX(item->start);
         const auto right = toX(item->start + item->length);
         cursor = right - left >= 16 && (e.x < left + 7 || e.x >= right - 7)
             ? MouseCursor::LeftRightResizeCursor : MouseCursor::DraggingHandCursor;
     }
+    setTooltip(tooltip);
     setMouseCursor(cursor);
 }
+
+#if SESSION_DAW_TESTS
+Rectangle<int> Timeline::trackMixButton(Id track, bool solo) const
+{
+    const auto row = std::ranges::find(rows, track, &Row::track);
+    if (row == rows.end())
+        return {};
+    return mixBounds(globalHeight() + row->top - roundToInt(vertical.getCurrentRangeStart()), solo);
+}
+#endif
 
 void Timeline::mouseWheelMove(const MouseEvent& e, const MouseWheelDetails& wheel)
 {

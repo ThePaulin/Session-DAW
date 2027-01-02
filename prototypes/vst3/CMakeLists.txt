@@ -24,6 +24,7 @@ function(add_fixture target name code is_instrument)
     )
     target_sources(${target} PRIVATE Fixture.cpp)
     target_compile_features(${target} PRIVATE cxx_std_20)
+    set_target_properties(${target} PROPERTIES OBJCXX_VISIBILITY_PRESET hidden)
     target_compile_definitions(${target} PUBLIC
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
@@ -33,6 +34,7 @@ function(add_fixture target name code is_instrument)
 endfunction()
 
 add_fixture(session_daw_fixture_instrument "Session Test Instrument" SdIn TRUE)
+add_fixture(session_daw_fixture_effect "Session Test Gain" SdGn FALSE)
 if(BUILD_TESTING)
     set(instrument_bundle "$<GENEX_EVAL:$<TARGET_PROPERTY:session_daw_fixture_instrument_VST3,JUCE_PLUGIN_ARTEFACT_FILE>>")
     add_test(NAME session_daw.milestone_2 COMMAND session_daw --verify-milestone-2 "${instrument_bundle}"
@@ -40,6 +42,10 @@ if(BUILD_TESTING)
     set_tests_properties(session_daw.milestone_2 PROPERTIES TIMEOUT 60)
     add_test(NAME session_daw.milestone_4 COMMAND session_daw --verify-milestone-4 "${instrument_bundle}")
     set_tests_properties(session_daw.milestone_4 PROPERTIES TIMEOUT 60)
+    set(effect_bundle "$<GENEX_EVAL:$<TARGET_PROPERTY:session_daw_fixture_effect_VST3,JUCE_PLUGIN_ARTEFACT_FILE>>")
+    add_test(NAME session_daw.milestone_6 COMMAND session_daw --verify-milestone-6
+        "${instrument_bundle}" "${effect_bundle}")
+    set_tests_properties(session_daw.milestone_6 PROPERTIES TIMEOUT 90)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME session_daw.milestone_3_picture COMMAND "${Python3_EXECUTABLE}"
@@ -51,8 +57,6 @@ endif()
 if(NOT SESSION_DAW_BUILD_VST3_PROTOTYPE)
     return()
 endif()
-
-add_fixture(session_daw_fixture_effect "Session Test Gain" SdGn FALSE)
 
 function(configure_host target)
     target_sources(${target} PRIVATE Host.cpp)

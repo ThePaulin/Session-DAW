@@ -4,7 +4,9 @@ Session DAW is a desktop digital audio workstation for film composers and orches
 
 ## Current build
 
-Session DAW opens a blank factory orchestra in Arrange. Edit the roster, MIDI regions and conductor events, and save the cue as a `.sessiondaw` project. Open a region in Edit to work in the linked staff and piano roll. Use **Articulation** to assign a technique to selected notes and **Slots** to configure its VST3 instrument. **Templates** saves reusable orchestra setups, including patch state. Space previews the roster on the orchestral stage.
+Session DAW opens a blank factory orchestra in Arrange. Edit the roster, MIDI regions and conductor events, and save the cue as a `.sessiondaw` project. Open a region in Edit to work in the linked staff and piano roll. Use **Articulation** to assign a technique to selected notes and **Slots** to configure its VST3 instrument. **Templates** saves reusable orchestra setups, including patch state.
+
+In **Space**, drag instruments, sections, and microphones to change the stereo perspective and room sends. The mixer saves levels and ordered VST3 inserts on instruments, family buses, the room return, and the master. Choose a room-tone recording and control its level, mute, and stopped playback independently. Arrange track headers share mute and solo with Space. [Milestone 6 verification record](docs/milestone-6-verification.md)
 
 In **Score**, choose Full Score or an individual part, enter notes and written rests, and add rehearsal marks, dynamics, techniques, and annotations. The score inspector controls paper size, spacing, and page turns. The **Print** menu opens previews and print commands for the conductor score, the selected part, and all parts. Preview also saves the current output as a PDF. [Milestone 5 verification record](docs/milestone-5-verification.md)
 

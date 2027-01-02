@@ -105,6 +105,8 @@ Depends on the channel and plug-in host established in Milestone 2.
 
 **Exit gate** — Move an instrument and a section and verify their audible placement. Add and mute room tone, insert a third-party reverb and another VST effect, and verify saved placement, levels, bypass, and plug-in state after reopen. Confirm timing stays within the cue's agreed tolerance with the effects enabled.
 
+See the [Milestone 6 verification record](milestone-6-verification.md) for the Space and Arrange walkthrough, signal measurements, and platform results.
+
 ## 7. End-to-end beta and release
 
 Depends on Milestones 1–6.

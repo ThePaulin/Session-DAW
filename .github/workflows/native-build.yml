@@ -3,7 +3,7 @@ name: Native build
 on:
   pull_request:
   push:
-    branches: [main, codex/milestone-1-verify, codex/milestone-2-verify, codex/milestone-3-verify, codex/milestone-4-verify, codex/milestone-5-verify]
+    branches: [main, codex/milestone-1-verify, codex/milestone-2-verify, codex/milestone-3-verify, codex/milestone-4-verify, codex/milestone-5-verify, codex/milestone-6-verify]
 
 permissions:
   contents: read
@@ -89,3 +89,23 @@ jobs:
         with:
           name: score-review-${{ matrix.preset }}
           path: build/score-review
+      - name: Verify picture timing and third-party mix recall
+        if: github.ref == 'refs/heads/codex/milestone-6-verify'
+        shell: bash
+        run: |
+          native="build/${{ matrix.preset }}"
+          case "$RUNNER_OS" in
+            macOS) app="$native/session_daw_artefacts/Debug/Session DAW.app/Contents/MacOS/Session DAW" ;;
+            Windows) app="$native/session_daw_artefacts/Debug/Session DAW.exe" ;;
+            *) exit 2 ;;
+          esac
+          fixtures="$native/prototypes/vst3"
+          python prototypes/mix_acceptance.py "$app" \
+            "$fixtures/session_daw_fixture_instrument_artefacts/Debug/VST3/Session Test Instrument.vst3" \
+            "$fixtures/session_daw_fixture_effect_artefacts/Debug/VST3/Session Test Gain.vst3" \
+            --artifacts build/mix-review
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.ref == 'refs/heads/codex/milestone-6-verify'
+        with:
+          name: mix-review-${{ matrix.preset }}
+          path: build/mix-review

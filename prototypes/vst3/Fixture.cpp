@@ -19,6 +19,13 @@ public:
             delayFirstNote = new juce::AudioParameterBool({ "delayFirstNote", 1 }, "Delay First Note", false);
             addParameter(delayFirstNote);
         }
+        else
+        {
+            latency = new juce::AudioParameterBool({"latency", 1}, "Latency Test", false);
+            curve = new juce::AudioParameterBool({"curve", 1}, "Square Curve", false);
+            addParameter(latency);
+            addParameter(curve);
+        }
     }
 
     const juce::String getName() const override { return JucePlugin_Name; }
@@ -43,6 +50,13 @@ public:
         expression = 127;
         pedal = false;
         firstNotePending = delayFirstNote != nullptr && delayFirstNote->get();
+        if constexpr (!isInstrument)
+        {
+            delaySamples = latency->get() ? delayLength : 0;
+            setLatencySamples(delaySamples);
+            delayed = {};
+            writeIndex = 0;
+        }
     }
 
     void releaseResources() override {}
@@ -89,7 +103,20 @@ public:
         }
         else
         {
-            audio.applyGain(gain);
+            for (int index = 0; index < audio.getNumSamples(); ++index)
+            {
+                for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+                {
+                    auto value = audio.getSample(channel, index) * gain;
+                    if (curve->get())
+                        value *= std::abs(value);
+                    if (delaySamples)
+                        std::swap(value, delayed[static_cast<std::size_t>(channel)][writeIndex]);
+                    audio.setSample(channel, index, value);
+                }
+                if (++writeIndex == delayLength)
+                    writeIndex = 0;
+            }
         }
     }
 
@@ -99,11 +126,16 @@ public:
         stream.writeFloat(level->get());
         if constexpr (isInstrument)
             stream.writeBool(delayFirstNote->get());
+        else
+        {
+            stream.writeBool(latency->get());
+            stream.writeBool(curve->get());
+        }
     }
 
     void setStateInformation(const void* data, int size) override
     {
-        if (size == sizeof(float) || (isInstrument && size == sizeof(float) + 1))
+        if (size == sizeof(float) || size == sizeof(float) + (isInstrument ? 1 : 2))
         {
             juce::MemoryInputStream stream(data, static_cast<size_t>(size), false);
             const auto value = stream.readFloat();
@@ -111,6 +143,11 @@ public:
                 level->setValueNotifyingHost(value);
             if constexpr (isInstrument)
                 delayFirstNote->setValueNotifyingHost(stream.readBool() ? 1.0f : 0.0f);
+            else
+            {
+                latency->setValueNotifyingHost(stream.readBool() ? 1.0f : 0.0f);
+                curve->setValueNotifyingHost(stream.readBool() ? 1.0f : 0.0f);
+            }
         }
     }
 
@@ -144,6 +181,11 @@ private:
 
     juce::AudioParameterFloat* level = nullptr;
     juce::AudioParameterBool* delayFirstNote = nullptr;
+    juce::AudioParameterBool* latency = nullptr;
+    juce::AudioParameterBool* curve = nullptr;
+    static constexpr int delayLength = 3073;
+    std::array<std::array<float, delayLength>, 2> delayed{};
+    int delaySamples{}, writeIndex{};
     bool firstNotePending = false;
     double sampleRate = 48000;
     struct Voice { double phase{}; bool on{}, down{}; };

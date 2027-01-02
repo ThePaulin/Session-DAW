@@ -51,6 +51,7 @@ All four views open with **markers, tempo, time signature, key signature, and vi
 - The stage shows the positions of individual instruments and sections. Dragging one instrument changes its position. Moving a section carries its member instruments with it. The mix follows positioning via pan and room send, with depth or level behavior exposed clearly.
 - Provide a dedicated room-tone layer for the occupied room at rest. Users can choose an authorized audio source and control its level and mute state independently from instrument ambience and reverb. Save the source reference and settings with the session.
 - Provide VST effect slots for custom reverb and other effects. Start with an ordered insert chain on instrument and section channels, a shared room return, and a master bus. Save effect state, routing, and bypass settings so that reopening a session restores its mix.
+- The stage uses stereo panning, distance attenuation, sends, and virtual microphone positions. The room provides adjustable built-in reflections and decay, or an external return for wet-only VST3 reverb. Room-tone sources are short WAV, AIFF, or FLAC loops. The family buses and master report stereo peaks. Track mute and solo are available in Arrange and Space.
 
 ## Responsiveness and resource use
 

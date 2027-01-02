@@ -2,6 +2,7 @@
 
 #include "Project.h"
 #include "MidiInput.h"
+#include "MixAudio.h"
 #include "PictureMedia.h"
 #include "SlotEditor.h"
 #include "ScorePrint.h"
@@ -53,6 +54,8 @@ public:
                           bool requireSeekBudget);
     void verifyMilestone4(const juce::File& fixture, const juce::File& artifacts, bool nativeMidi);
     void verifyMilestone5(const juce::File& artifacts, bool nativePrint);
+    void verifyMilestone6(const juce::File& fixture, const juce::File& gain, const juce::File& artifacts,
+                          const juce::File& picture, const juce::File& reverb, const juce::File& additionalEffect);
     void verifyScoringCue(const juce::File& artifacts, bool nativePrint);
 #endif
 
@@ -62,6 +65,7 @@ private:
     struct Inspector;
     class Theme;
     class PatchWindow;
+    class EffectEditorWindow;
     class InspectorViewport final : public juce::Viewport {
         void paint(juce::Graphics&) override;
     };
@@ -100,6 +104,17 @@ private:
     void setPatch(Route, std::optional<Patch>, const std::string& label);
     void openPatchEditor(Route);
     void closePatchEditor(bool saveState);
+    void wireMix();
+    void preparePlayback();
+    void refreshRoomTone();
+    void chooseRoomTone();
+    void chooseEffect(const MixTarget&, juce::Component&, Id replacement = 0);
+    void scanEffect(MixTarget, const juce::File&, Id replacement);
+    void assignEffect(const MixTarget&, const juce::PluginDescription&, Id replacement);
+    void effectMenu(MixTarget, Id, juce::Component&);
+    void openEffectEditor(MixTarget, Id);
+    void closeEffectEditor(bool saveState);
+    void changeChannel(const MixTarget&, const std::string&, const std::function<void(MixChannel&)>&);
     void synchroniseAudio();
     bool primePlayback(Tick, bool active, bool rearm = false);
     void startPlayback(const ClockReading&);
@@ -177,6 +192,10 @@ private:
     TimeMap timing{session()};
     Timeline timeline{session(), timing};
     InstrumentHost instruments;
+    EffectHost effects;
+    std::shared_ptr<const RoomTone> roomTone;
+    std::string roomTonePath;
+    juce::String roomToneError;
     Playback playback;
     DeviceClock clock;
     AudioSetup audioSetup;
@@ -208,12 +227,14 @@ private:
     bool audioEnabled{};
     bool hadAudio{};
     bool inspectorOpen{true};
+    bool spacePictureOpen{};
     double nextLookahead{}, startDeadline{};
     std::uint64_t cueGeneration{};
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<Inspector> inspector;
     std::unique_ptr<SlotEditor> slots;
     std::unique_ptr<PatchWindow> patchEditor;
+    std::shared_ptr<EffectEditorWindow> effectEditor;
     juce::Component::SafePointer<juce::DialogWindow> syncWindow;
     InspectorViewport inspectorViewport;
     juce::TooltipWindow tooltips{this, 600};
